@@ -1,0 +1,807 @@
+-- ipstack.lua - IPv4-Netzwerkstack fuer CraftOS 1.9 (CC: Tweaked)
+--
+-- Schichten:
+--   Ethernet  Frames ueber Modems (Kanal 6500), MAC = Computer-ID
+--   ARP       IP -> MAC, mit Warteschlange fuer Pakete
+--   IPv4      Adressen, Subnetzmaske, Gateway, statische Routen, TTL,
+--             Weiterleiten (Router-Betrieb mit mehreren Modems)
+--   ICMP      Echo (Ping), Zeit ueberschritten (Traceroute), unerreichbar
+--   UDP       Datagramme an Ports
+--   TCP       Verbindungen mit Handshake, Sequenznummern, Bestaetigungen,
+--             Wiederholung, geordneter Zustellung und Abbau (FIN/RST)
+--   DHCP      Client (holt Adresse, Maske, Gateway, DNS)
+--   DNS       Resolver (Namen -> IP) und Eintragen beim DNS-Server
+--
+-- Benutzung in einem Programm:
+--   local ip = require("ipstack")
+--   ip.starte(function()
+--     local s = ip.tcpVerbinde("www.test", 80)
+--     ...
+--   end)
+-- ip.starte laeuft, bis die Hauptfunktion endet. ip.prozess(fn) startet
+-- weitere parallele Ablaeufe (z. B. eine Verbindung pro Client).
+--
+-- Konfiguration: /etc/netz.cfg (anlegen mit "netzwerk einrichten").
+-- Pro Computer immer nur EIN Netzwerkprogramm gleichzeitig laufen lassen.
+
+local S = {}
+
+S.KANAL        = 6500
+S.MTU          = 512     -- Zeichen pro TCP-Segment
+S.TCP_TIMEOUT  = 0.6     -- Sekunden bis zur Wiederholung
+S.TCP_VERSUCHE = 12
+S.KONFIG       = "/etc/netz.cfg"
+S.HOSTS        = "/etc/hosts"
+
+local MAC = os.getComputerID()
+S.mac = MAC
+S.cfg = nil
+S.ifs = {}               -- Schnittstellen {name, modem, ip, maske, groesse}
+S.statistik = { gesendet = 0, empfangen = 0, weitergeleitet = 0, verworfen = 0 }
+
+local ALLE = 4294967295  -- 255.255.255.255
+
+-- ================= Adressen =================
+function S.ipZahl(ip)
+  if type(ip) == "number" then return ip end
+  if type(ip) ~= "string" then return nil end
+  local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+  if not a then return nil end
+  a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+  if a > 255 or b > 255 or c > 255 or d > 255 then return nil end
+  return ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+function S.ipText(n)
+  if type(n) == "string" then return n end
+  if not n then return "?" end
+  return string.format("%d.%d.%d.%d", math.floor(n / 16777216) % 256,
+    math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
+end
+
+-- "255.255.255.0" oder "24" -> Zahl
+function S.maskeZahl(m)
+  local p = tonumber(m)
+  if p and p >= 0 and p <= 32 then return 4294967296 - 2 ^ (32 - p) end
+  return S.ipZahl(m)
+end
+
+local function blockGroesse(maske) return 4294967296 - maske end
+
+function S.imNetz(ip, netz, maske)
+  local g = blockGroesse(maske)
+  return math.floor(ip / g) == math.floor(netz / g)
+end
+
+local function broadcastVon(iface)
+  if not iface.ip then return nil end
+  local g = blockGroesse(iface.maske)
+  return math.floor(iface.ip / g) * g + g - 1
+end
+
+local function istEigene(ip)
+  for _, i in ipairs(S.ifs) do
+    if i.ip == ip then return true end
+  end
+  return false
+end
+
+function S.meineIp()
+  for _, i in ipairs(S.ifs) do
+    if i.ip then return S.ipText(i.ip) end
+  end
+end
+
+-- ================= Konfiguration =================
+function S.ladeKonfig()
+  local cfg
+  if fs.exists(S.KONFIG) then
+    local f = fs.open(S.KONFIG, "r")
+    cfg = textutils.unserialize(f.readAll() or "")
+    f.close()
+  end
+  if type(cfg) ~= "table" then
+    cfg = { dhcp = true, schnittstellen = { { modem = "auto" } } }
+  end
+  cfg.schnittstellen = cfg.schnittstellen or { { modem = "auto" } }
+  cfg.routen = cfg.routen or {}
+  S.cfg = cfg
+  return cfg
+end
+
+function S.speichereKonfig(cfg)
+  if not fs.exists("/etc") then fs.makeDir("/etc") end
+  local f = fs.open(S.KONFIG, "w")
+  f.write(textutils.serialize(cfg))
+  f.close()
+end
+
+local function ersterModem(belegt)
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.hasType(n, "modem") and not belegt[n] then return n end
+  end
+end
+
+function S.oeffneSchnittstellen()
+  S.ifs = {}
+  local belegt = {}
+  for _, e in ipairs(S.cfg.schnittstellen) do
+    local name = e.modem
+    if not name or name == "auto" then name = ersterModem(belegt) end
+    if name and peripheral.hasType(name, "modem") then
+      belegt[name] = true
+      local m = peripheral.wrap(name)
+      m.open(S.KANAL)
+      local iface = { name = name, modem = m }
+      if e.ip and not S.cfg.dhcp then
+        iface.ip = S.ipZahl(e.ip)
+        iface.maske = S.maskeZahl(e.maske or "255.255.255.0")
+      end
+      S.ifs[#S.ifs + 1] = iface
+    end
+  end
+  if #S.ifs == 0 then error("Kein Modem angeschlossen.", 0) end
+end
+
+local function ifaceVon(name)
+  for _, i in ipairs(S.ifs) do
+    if i.name == name then return i end
+  end
+end
+
+-- ================= Ethernet + ARP =================
+local arp = {}           -- ip -> {mac, iface, zeit}
+local wartend = {}       -- ip -> {pakete = {...}, iface, seit, letzteFrage}
+S.arp = arp
+
+local function sendeFrame(iface, an, typ, daten)
+  iface.modem.transmit(S.KANAL, S.KANAL, { cceth = 1, von = MAC, an = an, typ = typ, daten = daten })
+end
+
+local function arpFrage(iface, ip)
+  sendeFrame(iface, "*", "arp", { op = "frage", frageIp = ip, absIp = iface.ip or 0 })
+end
+
+local function lerne(ip, mac, iface)
+  if not ip or ip == 0 or ip == ALLE then return end
+  arp[ip] = { mac = mac, iface = iface, zeit = os.clock() }
+  local w = wartend[ip]
+  if w then
+    wartend[ip] = nil
+    for _, p in ipairs(w.pakete) do sendeFrame(iface, mac, "ip", p) end
+  end
+end
+
+-- naechster Schritt: Schnittstelle, Zwischenziel-IP, Broadcast?
+local function weg(ziel)
+  if ziel == ALLE then return S.ifs[1], nil, true end
+  for _, i in ipairs(S.ifs) do
+    if i.ip and S.imNetz(ziel, i.ip, i.maske) then
+      if ziel == broadcastVon(i) then return i, nil, true end
+      return i, ziel, false
+    end
+  end
+  for _, r in ipairs(S.cfg.routen) do
+    local netz, maske, via = S.ipZahl(r.netz), S.maskeZahl(r.maske), S.ipZahl(r.via)
+    if netz and maske and via and S.imNetz(ziel, netz, maske) then
+      for _, i in ipairs(S.ifs) do
+        if i.ip and S.imNetz(via, i.ip, i.maske) then return i, via, false end
+      end
+    end
+  end
+  local gw = S.ipZahl(S.cfg.gateway)
+  if gw then
+    for _, i in ipairs(S.ifs) do
+      if i.ip and S.imNetz(gw, i.ip, i.maske) then return i, gw, false end
+    end
+  end
+  return nil
+end
+
+-- Schickt ein IP-Paket. Nie blockierend: unbekannte MACs werden per ARP
+-- erfragt, das Paket wartet so lange.
+function S.sendeIp(ziel, proto, daten, opt)
+  opt = opt or {}
+  ziel = S.ipZahl(ziel)
+  if not ziel then return false, "Ungueltige Adresse" end
+  if istEigene(ziel) then
+    os.queueEvent("ip_lokal", { quelle = ziel, ziel = ziel, ttl = 64, proto = proto, daten = daten })
+    return true
+  end
+  local iface, hop, bc = weg(ziel)
+  if not iface then
+    S.statistik.verworfen = S.statistik.verworfen + 1
+    return false, "Kein Weg zu " .. S.ipText(ziel)
+  end
+  local paket = { quelle = opt.quelle or iface.ip or 0, ziel = ziel, ttl = opt.ttl or 64,
+                  proto = proto, daten = daten }
+  S.statistik.gesendet = S.statistik.gesendet + 1
+  if bc then sendeFrame(iface, "*", "ip", paket); return true end
+  local eintrag = arp[hop]
+  if eintrag then sendeFrame(eintrag.iface, eintrag.mac, "ip", paket); return true end
+  local w = wartend[hop]
+  if not w then
+    w = { pakete = {}, iface = iface, seit = os.clock(), letzteFrage = os.clock() }
+    wartend[hop] = w
+    arpFrage(iface, hop)
+  end
+  if #w.pakete < 50 then w.pakete[#w.pakete + 1] = paket end
+  return true
+end
+
+local function arpPflege()
+  local jetzt = os.clock()
+  for ip, w in pairs(wartend) do
+    if jetzt - w.seit > 3 then
+      wartend[ip] = nil
+      S.statistik.verworfen = S.statistik.verworfen + #w.pakete
+    elseif jetzt - w.letzteFrage >= 1 then
+      w.letzteFrage = jetzt
+      arpFrage(w.iface, ip)
+    end
+  end
+  for ip, e in pairs(arp) do
+    if jetzt - e.zeit > 600 then arp[ip] = nil end
+  end
+end
+
+-- ================= ICMP =================
+local function icmpAntwort(an, typ, id, quelle)
+  S.sendeIp(an, "icmp", { typ = typ, id = id }, { quelle = quelle })
+end
+
+-- ================= UDP =================
+local udpPorts = {}
+local tcpPorts = {}
+
+local function freierPort()
+  for _ = 1, 1000 do
+    local p = math.random(49152, 65535)
+    if not udpPorts[p] and not tcpPorts[p] then return p end
+  end
+  error("Keine freien Ports mehr", 0)
+end
+
+local function warte(bedingung, sekunden)
+  local t = sekunden and os.startTimer(sekunden)
+  while true do
+    local r = bedingung()
+    if r then return r end
+    local e, a = os.pullEvent()
+    if e == "timer" and a == t then return bedingung() end
+  end
+end
+S.warte = warte
+
+-- UDP-Socket. port = nil: zufaelliger Port.
+function S.udp(port)
+  port = port or freierPort()
+  if udpPorts[port] then error("UDP-Port " .. port .. " ist belegt", 0) end
+  local schlange = {}
+  udpPorts[port] = schlange
+  local sock = { port = port }
+  function sock:senden(ziel, zport, daten, opt)
+    return S.sendeIp(ziel, "udp", { qport = port, zport = zport, daten = daten }, opt)
+  end
+  -- gibt daten, absenderIp, absenderPort zurueck (oder nil bei Zeitablauf)
+  function sock:empfangen(sekunden)
+    warte(function() return #schlange > 0 end, sekunden)
+    local m = table.remove(schlange, 1)
+    if not m then return nil end
+    return m.daten, S.ipText(m.ip), m.port
+  end
+  function sock:schliessen() udpPorts[port] = nil end
+  return sock
+end
+
+-- ================= TCP =================
+local verb = {}          -- Schluessel -> Verbindung
+local timerVerb = {}     -- Timer-ID -> Verbindung
+local loeschTimer = {}   -- Timer-ID -> Schluessel
+local lauscher = {}      -- Port -> {schlange}
+local naechsteId = 0
+
+local function vSchluessel(lport, rip, rport) return lport .. ":" .. rip .. ":" .. rport end
+
+local function signal(c) os.queueEvent("ip_tcp", c.id) end
+
+local function tcpSende(c, seg)
+  seg.qport, seg.zport = c.lport, c.rport
+  S.sendeIp(c.rip, "tcp", seg)
+end
+
+local function ackSenden(c) tcpSende(c, { ack = c.erwartet }) end
+
+local function entfernen(c, spaeter)
+  if spaeter then
+    loeschTimer[os.startTimer(spaeter)] = c.schluessel
+  else
+    verb[c.schluessel] = nil
+    tcpPorts[c.lport] = (tcpPorts[c.lport] or 1) - 1
+    if tcpPorts[c.lport] <= 0 then tcpPorts[c.lport] = nil end
+  end
+end
+
+local function neueVerbindung(lport, rip, rport)
+  naechsteId = naechsteId + 1
+  local c = { id = naechsteId, lport = lport, rip = rip, rport = rport, seq = 0, erwartet = nil,
+              puffer = {}, eingang = "", zustand = "NEU", schluessel = vSchluessel(lport, rip, rport) }
+  verb[c.schluessel] = c
+  tcpPorts[lport] = (tcpPorts[lport] or 0) + 1
+  return c
+end
+
+local function pumpe(c)
+  if c.ausstehend or #c.puffer == 0 then return end
+  local s = table.remove(c.puffer, 1)
+  s.seq = c.seq
+  s.ack = c.erwartet
+  c.ausstehend = s
+  c.versuche = 0
+  tcpSende(c, { seq = s.seq, ack = s.ack, syn = s.syn, fin = s.fin, daten = s.daten })
+  c.timer = os.startTimer(S.TCP_TIMEOUT)
+  timerVerb[c.timer] = c
+end
+
+local function ackVerarbeiten(c, ack)
+  local a = c.ausstehend
+  if not a or ack ~= a.seq + 1 then return end
+  c.ausstehend = nil
+  c.timer = nil
+  c.seq = c.seq + 1
+  if a.syn and c.zustand == "SYN_EMPFANGEN" then
+    c.zustand = "VERBUNDEN"
+    local l = lauscher[c.lport]
+    if l then l.schlange[#l.schlange + 1] = c end
+  end
+  if a.fin then
+    c.finBestaetigt = true
+    if c.gegenseiteZu then entfernen(c, 3) end
+  end
+  pumpe(c)
+  signal(c)
+end
+
+local function tcpEingang(rip, seg)
+  local c = verb[vSchluessel(seg.zport, rip, seg.qport)]
+  if seg.rst then
+    if c then c.zustand = "ABGEBROCHEN"; entfernen(c); signal(c) end
+    return
+  end
+  if not c then
+    local l = lauscher[seg.zport]
+    if seg.syn and not seg.ack and l then
+      c = neueVerbindung(seg.zport, rip, seg.qport)
+      c.zustand = "SYN_EMPFANGEN"
+      c.erwartet = seg.seq + 1
+      c.puffer[1] = { syn = true }
+      pumpe(c)                                   -- SYN+ACK
+    else
+      S.sendeIp(rip, "tcp", { qport = seg.zport, zport = seg.qport, rst = true })
+    end
+    return
+  end
+  if seg.ack then ackVerarbeiten(c, seg.ack) end
+  if seg.syn then
+    if c.zustand == "SYN_GESENDET" then
+      c.erwartet = seg.seq + 1
+      if not c.ausstehend then c.zustand = "VERBUNDEN" end
+      signal(c)
+    end
+    ackSenden(c)
+    return
+  end
+  if seg.daten or seg.fin then
+    if c.erwartet and seg.seq == c.erwartet then
+      c.erwartet = c.erwartet + 1
+      if seg.daten then c.eingang = c.eingang .. seg.daten end
+      if seg.fin then
+        c.gegenseiteZu = true
+        if c.finBestaetigt then entfernen(c, 3) end
+      end
+      signal(c)
+    end
+    ackSenden(c)
+  end
+end
+
+local function tcpWiederholen(c)
+  local a = c.ausstehend
+  if not a then return end
+  c.versuche = c.versuche + 1
+  if c.versuche > S.TCP_VERSUCHE then
+    c.zustand = "ABGEBROCHEN"
+    tcpSende(c, { rst = true })
+    entfernen(c)
+    signal(c)
+    return
+  end
+  tcpSende(c, { seq = a.seq, ack = c.erwartet, syn = a.syn, fin = a.fin, daten = a.daten })
+  c.timer = os.startTimer(S.TCP_TIMEOUT)
+  timerVerb[c.timer] = c
+end
+
+local function socket(c)
+  local s = {}
+  function s:offen() return c.zustand == "VERBUNDEN" and not c.gegenseiteZu end
+  function s:partner() return S.ipText(c.rip), c.rport end
+  function s:senden(text)
+    if c.zustand ~= "VERBUNDEN" then return false end
+    text = tostring(text)
+    for i = 1, #text, S.MTU do c.puffer[#c.puffer + 1] = { daten = text:sub(i, i + S.MTU - 1) } end
+    pumpe(c)
+    return true
+  end
+  -- wartet, bis alles bestaetigt ist
+  function s:leeren(sekunden)
+    return warte(function()
+      return (#c.puffer == 0 and not c.ausstehend) or c.zustand == "ABGEBROCHEN"
+    end, sekunden or 10) and c.zustand ~= "ABGEBROCHEN"
+  end
+  local function zu() return c.gegenseiteZu or c.zustand == "ABGEBROCHEN" end
+  -- liefert alles, was gerade da ist (nil = Verbindung zu bzw. Zeitablauf)
+  function s:empfangen(sekunden)
+    warte(function() return #c.eingang > 0 or zu() end, sekunden)
+    if #c.eingang == 0 then return nil end
+    local d = c.eingang
+    c.eingang = ""
+    return d
+  end
+  -- eine Zeile ohne Zeilenumbruch
+  function s:zeile(sekunden)
+    warte(function() return c.eingang:find("\n", 1, true) or zu() end, sekunden or 30)
+    local p = c.eingang:find("\n", 1, true)
+    if p then
+      local z = c.eingang:sub(1, p - 1)
+      c.eingang = c.eingang:sub(p + 1)
+      return (z:gsub("\r$", ""))
+    end
+    if zu() and #c.eingang > 0 then
+      local z = c.eingang; c.eingang = ""; return z
+    end
+    return nil
+  end
+  -- genau n Zeichen (oder weniger, wenn die Verbindung endet)
+  function s:lese(n, sekunden)
+    warte(function() return #c.eingang >= n or zu() end, sekunden or 30)
+    local d = c.eingang:sub(1, n)
+    c.eingang = c.eingang:sub(n + 1)
+    return d
+  end
+  -- alles bis zum Verbindungsende
+  function s:alles(sekunden)
+    warte(zu, sekunden or 30)
+    local d = c.eingang; c.eingang = ""
+    return d
+  end
+  function s:schliessen()
+    if c.zustand == "VERBUNDEN" and not c.finGesendet then
+      c.finGesendet = true
+      c.puffer[#c.puffer + 1] = { fin = true }
+      pumpe(c)
+      warte(function() return c.finBestaetigt or c.zustand == "ABGEBROCHEN" end, 5)
+      if not c.gegenseiteZu then entfernen(c, 10) end
+    elseif c.zustand ~= "VERBUNDEN" then
+      entfernen(c)
+    end
+  end
+  return s
+end
+
+-- Verbindung aufbauen. ziel = IP oder Name (wird per DNS aufgeloest).
+function S.tcpVerbinde(ziel, port, sekunden)
+  local ip = S.ipZahl(ziel)
+  if not ip then
+    local text, fehler = S.aufloesen(ziel)
+    if not text then return nil, fehler end
+    ip = S.ipZahl(text)
+  end
+  local c = neueVerbindung(freierPort(), ip, port)
+  c.zustand = "SYN_GESENDET"
+  c.puffer[1] = { syn = true }
+  pumpe(c)
+  warte(function() return c.zustand == "VERBUNDEN" or c.zustand == "ABGEBROCHEN" end, sekunden or 8)
+  if c.zustand ~= "VERBUNDEN" then
+    local abgelehnt = c.zustand == "ABGEBROCHEN"
+    c.zustand = "ABGEBROCHEN"
+    entfernen(c)
+    return nil, abgelehnt and "Verbindung abgelehnt (Port " .. port .. ")" or "Zeitueberschreitung"
+  end
+  return socket(c)
+end
+
+-- Auf einem Port lauschen. :annehmen(sekunden) liefert neue Verbindungen.
+function S.tcpLausche(port)
+  if lauscher[port] then error("TCP-Port " .. port .. " ist belegt", 0) end
+  local l = { schlange = {} }
+  lauscher[port] = l
+  local obj = {}
+  function obj:annehmen(sekunden)
+    warte(function() return #l.schlange > 0 end, sekunden)
+    local c = table.remove(l.schlange, 1)
+    return c and socket(c)
+  end
+  function obj:schliessen() lauscher[port] = nil end
+  return obj
+end
+
+function S.verbindungen()
+  local liste = {}
+  for _, c in pairs(verb) do
+    liste[#liste + 1] = { lokal = c.lport, ip = S.ipText(c.rip), port = c.rport, zustand = c.zustand }
+  end
+  return liste
+end
+
+-- ================= Eingang =================
+local function weiterleiten(p, iface)
+  if p.ttl <= 1 then
+    local id = (p.proto == "icmp" and type(p.daten) == "table") and p.daten.id or nil
+    icmpAntwort(p.quelle, "zeit", id, iface and iface.ip)
+    return
+  end
+  S.statistik.weitergeleitet = S.statistik.weitergeleitet + 1
+  local ok = S.sendeIp(p.ziel, p.proto, p.daten, { ttl = p.ttl - 1, quelle = p.quelle })
+  if not ok then
+    local id = (p.proto == "icmp" and type(p.daten) == "table") and p.daten.id or nil
+    icmpAntwort(p.quelle, "unerreichbar", id, iface and iface.ip)
+  end
+end
+
+local function verarbeite(p, iface)
+  S.statistik.empfangen = S.statistik.empfangen + 1
+  local d = p.daten
+  if type(d) ~= "table" then return end
+  if p.proto == "icmp" then
+    if d.typ == "echo" then
+      icmpAntwort(p.quelle, "echo_antwort", d.id, (iface and iface.ip) or p.ziel)
+    else
+      os.queueEvent("ip_icmp", { quelle = p.quelle, typ = d.typ, id = d.id })
+    end
+  elseif p.proto == "udp" then
+    local q = udpPorts[d.zport]
+    if q and #q < 100 then
+      q[#q + 1] = { daten = d.daten, ip = p.quelle, port = d.qport }
+      os.queueEvent("ip_udp", d.zport)
+    end
+  elseif p.proto == "tcp" then
+    tcpEingang(p.quelle, d)
+  end
+end
+
+local function ipEingang(p, iface)
+  if type(p) ~= "table" or not p.ziel then return end
+  local fuerMich = p.ziel == ALLE or istEigene(p.ziel)
+  if not fuerMich and iface and p.ziel == broadcastVon(iface) then fuerMich = true end
+  if fuerMich then
+    verarbeite(p, iface)
+  elseif S.cfg.weiterleiten then
+    weiterleiten(p, iface)
+  end
+end
+
+local function frameEingang(seite, kanal, msg)
+  if kanal ~= S.KANAL or type(msg) ~= "table" or not msg.cceth then return end
+  if msg.von == MAC or (msg.an ~= "*" and msg.an ~= MAC) then return end
+  local iface = ifaceVon(seite)
+  if not iface then return end
+  local d = msg.daten
+  if msg.typ == "arp" and type(d) == "table" then
+    lerne(d.absIp, msg.von, iface)
+    if d.op == "frage" and iface.ip and d.frageIp == iface.ip then
+      sendeFrame(iface, msg.von, "arp", { op = "antwort", absIp = iface.ip })
+    end
+  elseif msg.typ == "ip" and type(d) == "table" then
+    if iface.ip and d.quelle and d.quelle ~= 0 and S.imNetz(d.quelle, iface.ip, iface.maske) then
+      lerne(d.quelle, msg.von, iface)
+    end
+    ipEingang(d, iface)
+  end
+end
+
+local function netzSchleife()
+  local pflege = os.startTimer(1)
+  while true do
+    local e, a, b, c, d = os.pullEventRaw()
+    if e == "modem_message" then
+      frameEingang(a, b, d)
+    elseif e == "timer" then
+      if timerVerb[a] then
+        local v = timerVerb[a]
+        timerVerb[a] = nil
+        if v.timer == a then tcpWiederholen(v) end
+      elseif loeschTimer[a] then
+        local k = loeschTimer[a]
+        loeschTimer[a] = nil
+        if verb[k] then entfernen(verb[k]) end
+      elseif a == pflege then
+        arpPflege()
+        pflege = os.startTimer(1)
+      end
+    elseif e == "ip_lokal" then
+      ipEingang(a, nil)
+    end
+  end
+end
+
+-- ================= DHCP-Client =================
+function S.dhcpHolen()
+  local iface = S.ifs[1]
+  local sock = S.udp(68)
+  local function warteAuf(typ, sekunden)
+    local ende = os.clock() + sekunden
+    while os.clock() < ende do
+      local d = sock:empfangen(ende - os.clock())
+      if type(d) == "table" and d.typ == typ and d.mac == MAC then return d end
+    end
+  end
+  for _ = 1, 5 do
+    sock:senden(ALLE, 67, { typ = "suche", mac = MAC })
+    local angebot = warteAuf("angebot", 2)
+    if angebot then
+      sock:senden(ALLE, 67, { typ = "anfrage", mac = MAC, ip = angebot.ip })
+      local ok = warteAuf("bestaetigt", 2)
+      if ok then
+        iface.ip = S.ipZahl(ok.ip)
+        iface.maske = S.maskeZahl(ok.maske)
+        S.cfg.gateway = ok.gateway
+        S.cfg.dns = ok.dns
+        sock:schliessen()
+        return true
+      end
+    end
+  end
+  sock:schliessen()
+  return false
+end
+
+-- ================= DNS =================
+local dnsCache = {}
+
+local function hostsDatei(name)
+  if not fs.exists(S.HOSTS) then return nil end
+  local f = fs.open(S.HOSTS, "r")
+  local treffer
+  while true do
+    local l = f.readLine()
+    if not l then break end
+    local ip, n = l:match("^%s*(%d+%.%d+%.%d+%.%d+)%s+(%S+)")
+    if n and n:lower() == name then treffer = ip; break end
+  end
+  f.close()
+  return treffer
+end
+
+function S.aufloesen(name)
+  if S.ipZahl(name) then return name end
+  name = name:lower()
+  if name == "localhost" then return S.meineIp() end
+  local h = hostsDatei(name)
+  if h then return h end
+  local c = dnsCache[name]
+  if c and os.clock() - c.zeit < 120 then return c.ip end
+  if not S.cfg.dns then return nil, "Kein DNS-Server eingestellt." end
+  local sock = S.udp()
+  for _ = 1, 3 do
+    sock:senden(S.cfg.dns, 53, { typ = "frage", name = name })
+    local ende = os.clock() + 1.5
+    while os.clock() < ende do
+      local d = sock:empfangen(ende - os.clock())
+      if type(d) == "table" and d.typ == "antwort" and d.name == name then
+        sock:schliessen()
+        if d.ip then
+          dnsCache[name] = { ip = d.ip, zeit = os.clock() }
+          return d.ip
+        end
+        return nil, "Name unbekannt: " .. name
+      end
+    end
+  end
+  sock:schliessen()
+  return nil, "DNS-Server antwortet nicht."
+end
+
+-- Eigenen Namen beim DNS-Server eintragen (fuer Server)
+function S.dnsEintragen(name)
+  if not S.cfg.dns then return false, "Kein DNS-Server eingestellt." end
+  local sock = S.udp()
+  for _ = 1, 3 do
+    sock:senden(S.cfg.dns, 53, { typ = "eintragen", name = name:lower(), ip = S.meineIp() })
+    local d = sock:empfangen(1.5)
+    if type(d) == "table" and d.typ == "eingetragen" then
+      sock:schliessen()
+      return d.ok, d.fehler
+    end
+  end
+  sock:schliessen()
+  return false, "DNS-Server antwortet nicht."
+end
+
+-- ================= Ping =================
+-- Gibt Antworttyp, Absender-IP, Millisekunden zurueck (oder nil)
+function S.ping(ziel, sekunden, ttl)
+  local ip = S.ipZahl(ziel)
+  if not ip then
+    local t, fehler = S.aufloesen(ziel)
+    if not t then return nil, fehler end
+    ip = S.ipZahl(t)
+  end
+  local id = math.random(1, 1000000000)
+  local start = os.epoch("utc")
+  local ok, fehler = S.sendeIp(ip, "icmp", { typ = "echo", id = id }, { ttl = ttl })
+  if not ok then return nil, fehler end
+  local t = os.startTimer(sekunden or 2)
+  while true do
+    local e, a = os.pullEvent()
+    if e == "ip_icmp" and a.id == id then
+      return a.typ, S.ipText(a.quelle), os.epoch("utc") - start
+    elseif e == "timer" and a == t then
+      return nil, "Zeitueberschreitung"
+    end
+  end
+end
+
+-- ================= Ablaufsteuerung =================
+local prozesse = {}
+
+function S.prozess(fn, name)
+  prozesse[#prozesse + 1] = { co = coroutine.create(fn), name = name or "prozess" }
+end
+
+function S.starte(haupt)
+  S.ladeKonfig()
+  S.oeffneSchnittstellen()
+  local hauptP = { co = coroutine.create(function()
+    if S.cfg.dhcp and not S.ifs[1].ip then
+      print("Hole Adresse per DHCP ...")
+      if S.dhcpHolen() then
+        print("Adresse: " .. S.meineIp())
+      else
+        printError("Kein DHCP-Server gefunden.")
+      end
+    end
+    return haupt()
+  end), name = "haupt" }
+  prozesse = { { co = coroutine.create(netzSchleife), name = "netz" }, hauptP }
+  local ereignis = { n = 0 }
+  while true do
+    local liste = {}
+    for _, p in ipairs(prozesse) do liste[#liste + 1] = p end
+    for _, p in ipairs(liste) do
+      if coroutine.status(p.co) ~= "dead" then
+        local ok, filter
+        if not p.gestartet then
+          p.gestartet = true
+          ok, filter = coroutine.resume(p.co)
+        elseif p.filter == nil or p.filter == ereignis[1] or ereignis[1] == "terminate" then
+          ok, filter = coroutine.resume(p.co, table.unpack(ereignis, 1, ereignis.n))
+        else
+          ok = true; filter = p.filter
+        end
+        if not ok then
+          if p == hauptP then error(filter, 0) end
+          printError(p.name .. ": " .. tostring(filter))
+        else
+          p.filter = filter
+        end
+      end
+    end
+    if coroutine.status(hauptP.co) == "dead" then return end
+    local neu = {}
+    for _, p in ipairs(prozesse) do
+      if coroutine.status(p.co) ~= "dead" then neu[#neu + 1] = p end
+    end
+    prozesse = neu
+    -- neu gestartete Prozesse sofort anlaufen lassen
+    local frisch = false
+    for _, p in ipairs(prozesse) do if not p.gestartet then frisch = true end end
+    if frisch then
+      ereignis = { n = 0, "ip_start" }
+      ereignis.n = 1
+    else
+      ereignis = table.pack(os.pullEventRaw())
+    end
+  end
+end
+
+return S

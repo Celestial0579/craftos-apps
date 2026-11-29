@@ -32,6 +32,35 @@ Fenster der Turtle bzw. des Computers ziehen.
 `kampf.lua` ist die gemeinsame Bibliothek der Melee-Programme und muss
 im selben Ordner liegen.
 
+## Internet (`install netz`)
+
+Ein eigenes kleines Internet aus Computern und Modems:
+
+| Schicht | Umsetzung |
+|---|---|
+| Ethernet | Frames über Modems (Kanal 6500), MAC = Computer-ID |
+| ARP | IP → MAC mit Warteschlange |
+| IPv4 | Adresse, Maske, Gateway, statische Routen, TTL, Weiterleiten |
+| ICMP | Ping, Traceroute, „unerreichbar“ |
+| UDP / TCP | Ports; TCP mit Handshake, Sequenznummern, ACK, Wiederholung, FIN/RST |
+| DHCP / DNS | Adressvergabe, Namensauflösung, Server tragen sich selbst ein |
+| CTTP (TCP 80) | Web: Seitenformat ccml mit Links, Farben, Formularen, Server-Skripten |
+| SMTP (25) / POP3 (110) | Mail, auch zwischen verschiedenen Domains |
+
+| Programm | Aufgabe | Aufruf |
+|---|---|---|
+| `ipstack.lua`, `ui.lua` | Bibliotheken | – |
+| `netzwerk.lua` | Einrichten, Status, Ping, Trace, DNS | `netzwerk einrichten [router]`, `netzwerk ping <ziel>` |
+| `router.lua` | Pakete zwischen Netzen weiterleiten | `router` |
+| `dhcpserver.lua` | Adressen vergeben | `dhcpserver <von> <bis> [gateway] [dns]` |
+| `dnsserver.lua` | Namen auflösen | `dnsserver [weiter-dns]` |
+| `webserver.lua` | Webseiten aus `/www` | `webserver <name>` |
+| `browser.lua` | Webbrowser | `browser [adresse]` |
+| `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
+| `mail.lua` | Mailprogramm | `mail` |
+
+Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
+
 Gemeinsam haben die Turtle-Programme:
 
 - GPS (Ender-Modem) für Position und Blickrichtung, optional
