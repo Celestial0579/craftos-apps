@@ -1,0 +1,812 @@
+-- desktop.lua - grafische Oberflaeche mit Fenstern und Maus (CraftOS 1.9)
+--
+--   * Fenster: verschieben (Titelleiste ziehen), Groesse aendern (untere
+--     rechte Ecke ziehen), minimieren _, maximieren +, schliessen x,
+--     Doppelklick auf die Titelleiste = maximieren
+--   * Taskleiste mit Start-Knopf, offenen Fenstern und Uhr
+--   * Startmenue (Klick auf Start oder Alt-Taste antippen)
+--   * Desktop-Symbole zum Starten der Programme
+--   * Jedes Programm laeuft in seinem eigenen Fenster mit eigener Shell
+--   * Eingebaut: Dateien (Dateimanager), Einstellungen, Ausfuehren
+--
+-- Braucht einen ERWEITERTEN Computer (Farbe + Maus).
+-- Aufruf:  desktop            - auf dem Bildschirm
+--          desktop monitor    - auf einem angeschlossenen erweiterten Monitor
+--                               (Touch statt Maus, Tastatur vom Computer)
+-- Autostart: edit startup.lua  ->  shell.run("desktop")
+
+local args = { ... }
+local KONFIG = "/.desktop.cfg"
+
+-- ================= Bildschirm =================
+local native = term.current()
+local monitorName
+if args[1] == "monitor" then
+  local m = peripheral.find("monitor", function(_, mon) return mon.isColor() end)
+  if not m then printError("Kein erweiterter Monitor gefunden."); return end
+  m.setTextScale(0.5)
+  native = m
+  monitorName = peripheral.getName(m)
+end
+if not native.isColor() then
+  printError("Der Desktop braucht einen erweiterten Computer (Farbe + Maus).")
+  return
+end
+local W, H = native.getSize()
+
+-- ================= Einstellungen =================
+local cfg = { hintergrund = colors.cyan, uhr = "spiel", programme = {} }
+if fs.exists(KONFIG) then
+  local f = fs.open(KONFIG, "r")
+  local t = textutils.unserialize(f.readAll() or "")
+  f.close()
+  if type(t) == "table" then
+    for k, v in pairs(t) do cfg[k] = v end
+  end
+end
+
+local function speichereKonfig()
+  local f = fs.open(KONFIG, "w")
+  f.write(textutils.serialize(cfg))
+  f.close()
+end
+
+local C = {
+  taskleiste = colors.gray, taskText = colors.white,
+  start = colors.green, startText = colors.white,
+  taskAktiv = colors.lightGray, taskAktivText = colors.black,
+  titelAktiv = colors.blue, titelInaktiv = colors.lightGray,
+  titelText = colors.white, titelTextInaktiv = colors.gray,
+  schliessen = colors.red,
+  menue = colors.white, menueText = colors.black,
+  menueAuswahl = colors.lightBlue, trenner = colors.lightGray,
+  symbolText = colors.white,
+}
+
+-- ================= Zustand =================
+local apps = {}            -- Reihenfolge = Stapel, letztes = ganz oben
+local menueOffen = false
+local menueWahl = 1
+local ziehen = nil         -- {app, art = "bewegen"/"groesse", dx}
+local mausZiel = nil       -- App, die den letzten Klick bekam
+local letzterKlick = { zeit = 0, x = 0, y = 0 }
+local taskKnoepfe = {}
+local symbole = {}
+local laeuft = true
+local neuZeichnen = true
+local zeichenTimer = nil
+local naechsteNr = 0
+
+-- ================= Programme =================
+local starteProgramm, starteFunktion   -- weiter unten
+local eingebaut = {}                   -- Name -> Funktion
+
+local function programmListe()
+  local liste = {
+    { name = "Terminal", farbe = colors.black, programm = "" },
+    { name = "Dateien", farbe = colors.yellow, intern = "dateien" },
+  }
+  local bekannt = {
+    { "office.lua", "Office", colors.blue },
+    { "browser.lua", "Browser", colors.orange },
+    { "mail.lua", "Mail", colors.purple },
+  }
+  for _, b in ipairs(bekannt) do
+    if fs.exists("/" .. b[1]) then
+      liste[#liste + 1] = { name = b[2], farbe = b[3], programm = "/" .. b[1] }
+    end
+  end
+  liste[#liste + 1] = { name = "Lua", farbe = colors.lightBlue, programm = "lua" }
+  for _, p in ipairs(cfg.programme or {}) do
+    if p.name and p.pfad then
+      liste[#liste + 1] = { name = p.name, farbe = p.farbe or colors.white, programm = p.pfad }
+    end
+  end
+  return liste
+end
+
+local function startEintrag(e)
+  if e.intern then starteFunktion(e.name, eingebaut[e.intern], true)
+  else starteProgramm(e.name, e.programm) end
+end
+
+local function menueEintraege()
+  local liste = {}
+  for _, p in ipairs(programmListe()) do
+    liste[#liste + 1] = { text = p.name, aktion = function() startEintrag(p) end }
+  end
+  liste[#liste + 1] = { trenner = true }
+  liste[#liste + 1] = { text = "Ausfuehren...", aktion = function() starteFunktion("Ausfuehren", eingebaut.ausfuehren, true, 30, 4) end }
+  liste[#liste + 1] = { text = "Einstellungen", aktion = function() starteFunktion("Einstellungen", eingebaut.einstellungen, true, 30, 10) end }
+  liste[#liste + 1] = { trenner = true }
+  liste[#liste + 1] = { text = "Neu starten", aktion = function() os.reboot() end }
+  liste[#liste + 1] = { text = "Herunterfahren", aktion = function() os.shutdown() end }
+  liste[#liste + 1] = { text = "Desktop beenden", aktion = function() laeuft = false end }
+  return liste
+end
+
+-- ================= Fenster =================
+local function fokus()
+  for i = #apps, 1, -1 do
+    if not apps[i].minimiert then return apps[i] end
+  end
+end
+
+local function sichtbarkeit()
+  local f = fokus()
+  for _, a in ipairs(apps) do a.win.setVisible(a == f) end
+end
+
+local function nachVorne(app)
+  for i, a in ipairs(apps) do
+    if a == app then table.remove(apps, i); break end
+  end
+  apps[#apps + 1] = app
+  app.minimiert = false
+  sichtbarkeit()
+  neuZeichnen = true
+end
+
+local function entferne(app)
+  for i, a in ipairs(apps) do
+    if a == app then table.remove(apps, i); break end
+  end
+  if mausZiel == app then mausZiel = nil end
+  sichtbarkeit()
+  neuZeichnen = true
+end
+
+local function platziere(app)
+  app.w = math.max(12, math.min(app.w, W))
+  app.h = math.max(2, math.min(app.h, H - 2))
+  app.y = math.max(1, math.min(app.y, H - 2))
+  app.x = math.max(2 - app.w + 6, math.min(app.x, W - 5))
+  app.win.reposition(app.x, app.y + 1, app.w, app.h)
+end
+
+local function maximieren(app)
+  if app.vorher then
+    app.x, app.y, app.w, app.h = app.vorher.x, app.vorher.y, app.vorher.w, app.vorher.h
+    app.vorher = nil
+  else
+    app.vorher = { x = app.x, y = app.y, w = app.w, h = app.h }
+    app.x, app.y, app.w, app.h = 1, 1, W, H - 2
+  end
+  platziere(app)
+  app.ereignisse[#app.ereignisse + 1] = { "term_resize", n = 1 }
+  neuZeichnen = true
+end
+
+-- App mit einem Ereignis weiterlaufen lassen
+-- Gibt true zurueck, wenn die App wirklich gelaufen ist
+local function fortsetzen(app, e)
+  if app.beendet then return false end
+  if app.filter and e[1] ~= app.filter and e[1] ~= "terminate" then return false end
+  local vorher = term.redirect(app.term)
+  local ok, filter = coroutine.resume(app.co, table.unpack(e, 1, e.n or #e))
+  app.term = term.current()
+  term.redirect(vorher)
+  if not ok then
+    app.fehler = tostring(filter)
+  end
+  if not ok or coroutine.status(app.co) == "dead" then
+    app.beendet = true
+    if app.sofortZu and not app.fehler then
+      entferne(app)
+    else
+      -- Ausgabe stehen lassen, Hinweis unten
+      local w, h = app.win.getSize()
+      app.win.setCursorBlink(false)
+      if app.fehler then
+        app.win.setCursorPos(1, math.max(1, h - 1))
+        app.win.setTextColor(colors.red)
+        app.win.setBackgroundColor(colors.black)
+        app.win.write(app.fehler:sub(1, w))
+      end
+      app.win.setCursorPos(1, h)
+      app.win.setTextColor(colors.black)
+      app.win.setBackgroundColor(colors.lightGray)
+      app.win.write((" Beendet - x schliesst das Fenster" .. string.rep(" ", w)):sub(1, w))
+    end
+    neuZeichnen = true
+  else
+    app.filter = filter
+  end
+  return true
+end
+
+local function neueApp(titel, funktion, sofortZu, w, h)
+  naechsteNr = naechsteNr + 1
+  local versatz = (#apps % 5) * 2
+  local app = {
+    nr = naechsteNr, titel = titel, sofortZu = sofortZu,
+    x = 3 + versatz, y = 2 + versatz,
+    w = w or math.min(W - 4, 45), h = h or math.min(H - 5, 14),
+    ereignisse = {},
+  }
+  app.win = window.create(native, app.x, app.y + 1, app.w, app.h, false)
+  app.term = app.win
+  platziere(app)
+  app.co = coroutine.create(funktion)
+  apps[#apps + 1] = app
+  nachVorne(app)
+  menueOffen = false
+  fortsetzen(app, { n = 0 })
+  return app
+end
+
+-- Laeuft ein Programm in eigener Shell. programm = "" -> nur Terminal
+starteProgramm = function(titel, programm, ...)
+  local zusatz = { ... }
+  return neueApp(titel, function()
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.white)
+    term.clear()
+    term.setCursorPos(1, 1)
+    if programm == "" then
+      os.run({}, "/rom/programs/shell.lua")
+    else
+      os.run({}, "/rom/programs/shell.lua", programm, table.unpack(zusatz))
+    end
+  end, programm == "")
+end
+
+starteFunktion = function(titel, funktion, sofortZu, w, h)
+  return neueApp(titel, funktion, sofortZu, w, h)
+end
+
+-- ================= Zeichnen =================
+local function schreibe(x, y, text, vorne, hinten)
+  native.setCursorPos(x, y)
+  native.setTextColor(vorne)
+  native.setBackgroundColor(hinten)
+  native.write(text)
+end
+
+local function uhrText()
+  if cfg.uhr == "echt" then return os.date("%H:%M") end
+  return textutils.formatTime(os.time(), true)
+end
+
+local function zeichneDesktop()
+  native.setBackgroundColor(cfg.hintergrund)
+  native.clear()
+  symbole = {}
+  local y = 2
+  for _, p in ipairs(programmListe()) do
+    if y > H - 2 then break end
+    schreibe(2, y, "  ", p.farbe, p.farbe)
+    schreibe(5, y, p.name, C.symbolText, cfg.hintergrund)
+    symbole[#symbole + 1] = { y = y, von = 2, bis = 4 + #p.name, eintrag = p }
+    y = y + 2
+  end
+end
+
+local function zeichneTitel(app, aktiv)
+  local hinten = aktiv and C.titelAktiv or C.titelInaktiv
+  local vorne = aktiv and C.titelText or C.titelTextInaktiv
+  local platz = app.w - 7
+  local text = (" " .. app.titel):sub(1, math.max(0, platz))
+  schreibe(app.x, app.y, text .. string.rep(" ", app.w - #text), vorne, hinten)
+  if app.w >= 7 then
+    schreibe(app.x + app.w - 6, app.y, " _ ", vorne, hinten)
+    schreibe(app.x + app.w - 3, app.y, "+", vorne, hinten)
+    schreibe(app.x + app.w - 2, app.y, " x", colors.white, C.schliessen)
+  end
+end
+
+local function zeichneTaskleiste()
+  taskKnoepfe = {}
+  schreibe(1, H, string.rep(" ", W), C.taskText, C.taskleiste)
+  schreibe(1, H, " Start ", C.startText, menueOffen and colors.lime or C.start)
+  local uhr = " " .. uhrText() .. " "
+  local x = 9
+  local f = fokus()
+  for _, a in ipairs(apps) do
+    local t = " " .. a.titel:sub(1, 9) .. " "
+    if x + #t > W - #uhr then break end
+    local aktiv = (a == f)
+    schreibe(x, H, t, aktiv and C.taskAktivText or C.taskText, aktiv and C.taskAktiv or C.taskleiste)
+    taskKnoepfe[#taskKnoepfe + 1] = { von = x, bis = x + #t - 1, app = a }
+    x = x + #t + 1
+  end
+  schreibe(W - #uhr + 1, H, uhr, C.taskText, C.taskleiste)
+end
+
+local function menueMasse()
+  local liste = menueEintraege()
+  local breite = 12
+  for _, e in ipairs(liste) do
+    if e.text then breite = math.max(breite, #e.text + 2) end
+  end
+  local hoehe = #liste
+  local oben = math.max(1, H - hoehe)
+  return liste, breite, oben
+end
+
+local function zeichneMenue()
+  local liste, breite, oben = menueMasse()
+  for i, e in ipairs(liste) do
+    local y = oben + i - 1
+    if y >= H then break end
+    if e.trenner then
+      schreibe(1, y, string.rep("-", breite), C.trenner, C.menue)
+    else
+      local hinten = (i == menueWahl) and C.menueAuswahl or C.menue
+      schreibe(1, y, (" " .. e.text .. string.rep(" ", breite)):sub(1, breite), C.menueText, hinten)
+    end
+  end
+end
+
+local function zeichneAlles()
+  local f = fokus()
+  zeichneDesktop()
+  for _, a in ipairs(apps) do
+    if not a.minimiert then
+      zeichneTitel(a, a == f)
+      a.win.setVisible(true)
+      a.win.redraw()
+      if a ~= f then a.win.setVisible(false) end
+    end
+  end
+  zeichneTaskleiste()
+  if menueOffen then zeichneMenue() end
+  if f and not menueOffen and not f.beendet then
+    f.win.restoreCursor()
+  else
+    native.setCursorBlink(false)
+  end
+  neuZeichnen = false
+end
+
+-- ================= Eingebaute Apps =================
+local function fragen(text, vorgabe)
+  local w, h = term.getSize()
+  term.setCursorPos(1, h)
+  term.setBackgroundColor(colors.gray)
+  term.setTextColor(colors.white)
+  term.clearLine()
+  term.write(text)
+  term.setCursorBlink(true)
+  local s = read(nil, nil, nil, vorgabe)
+  term.setCursorBlink(false)
+  if s == "" then return nil end
+  return s
+end
+
+eingebaut.dateien = function()
+  local pfad = "/"
+  local wahl, oben = 1, 0
+  local klick = { zeit = 0, n = 0 }
+  local knoepfe = {}
+  local function liste()
+    local l = {}
+    if pfad ~= "/" and pfad ~= "" then l[1] = { name = "..", ordner = true } end
+    local namen = fs.list(pfad)
+    table.sort(namen, function(a, b)
+      local da, db = fs.isDir(fs.combine(pfad, a)), fs.isDir(fs.combine(pfad, b))
+      if da ~= db then return da end
+      return a:lower() < b:lower()
+    end)
+    for _, n in ipairs(namen) do
+      l[#l + 1] = { name = n, ordner = fs.isDir(fs.combine(pfad, n)) }
+    end
+    return l
+  end
+  local function oeffne(e, bearbeiten)
+    if not e then return end
+    if e.name == ".." then
+      pfad = fs.getDir(pfad); wahl, oben = 1, 0
+    elseif e.ordner then
+      pfad = fs.combine(pfad, e.name); wahl, oben = 1, 0
+    else
+      local voll = "/" .. fs.combine(pfad, e.name)
+      if voll:sub(-4) == ".lua" and not bearbeiten then
+        starteProgramm(e.name, voll)
+      else
+        starteProgramm(e.name, "edit", voll)
+      end
+    end
+  end
+  while true do
+    local w, h = term.getSize()
+    local l = liste()
+    wahl = math.max(1, math.min(wahl, math.max(1, #l)))
+    local sichtbar = h - 2
+    if wahl - oben > sichtbar then oben = wahl - sichtbar end
+    if wahl <= oben then oben = wahl - 1 end
+    term.setBackgroundColor(colors.white)
+    term.clear()
+    term.setCursorPos(1, 1)
+    term.setBackgroundColor(colors.lightGray)
+    term.setTextColor(colors.black)
+    term.clearLine()
+    term.write(" /" .. pfad)
+    for i = 1, sichtbar do
+      local e = l[oben + i]
+      if e then
+        term.setCursorPos(1, i + 1)
+        local aus = (oben + i == wahl)
+        term.setBackgroundColor(aus and colors.lightBlue or colors.white)
+        term.clearLine()
+        term.setTextColor(e.ordner and colors.orange or colors.black)
+        term.write((e.ordner and " [] " or "    ") .. e.name)
+        if not e.ordner then
+          local groesse = fs.getSize(fs.combine(pfad, e.name))
+          local t = tostring(groesse) .. " B "
+          term.setCursorPos(w - #t + 1, i + 1)
+          term.setTextColor(colors.gray)
+          term.write(t)
+        end
+      end
+    end
+    -- Knoepfe unten
+    knoepfe = {}
+    term.setCursorPos(1, h)
+    term.setBackgroundColor(colors.gray)
+    term.clearLine()
+    local x = 1
+    for _, k in ipairs({ { "Oeffnen", "o" }, { "Bearb.", "b" }, { "Neu", "n" },
+                         { "Ordner", "d" }, { "Loeschen", "l" } }) do
+      local t = " " .. k[1] .. " "
+      if x + #t - 1 > w then break end
+      term.setCursorPos(x, h)
+      term.setTextColor(colors.white)
+      term.write(t)
+      knoepfe[#knoepfe + 1] = { von = x, bis = x + #t - 1, taste = k[2] }
+      x = x + #t + 1
+    end
+
+    local e, a, b, c = os.pullEvent()
+    local taste
+    if e == "mouse_click" then
+      if c >= 2 and c <= h - 1 then
+        local n = oben + c - 1
+        if l[n] then
+          local jetzt = os.clock()
+          if n == klick.n and jetzt - klick.zeit < 0.5 then
+            oeffne(l[n])
+            klick.zeit = 0
+          else
+            wahl = n
+            klick.n, klick.zeit = n, jetzt
+          end
+        end
+      elseif c == h then
+        for _, k in ipairs(knoepfe) do
+          if b >= k.von and b <= k.bis then taste = k.taste end
+        end
+      end
+    elseif e == "mouse_scroll" then
+      oben = math.max(0, math.min(math.max(0, #l - sichtbar), oben + a))
+    elseif e == "key" then
+      if a == keys.up then wahl = wahl - 1
+      elseif a == keys.down then wahl = wahl + 1
+      elseif a == keys.enter then taste = "o"
+      elseif a == keys.backspace then oeffne({ name = ".." })
+      elseif a == keys.delete then taste = "l" end
+    end
+    local sel = l[wahl]
+    if taste == "o" then oeffne(sel)
+    elseif taste == "b" and sel and not sel.ordner then oeffne(sel, true)
+    elseif taste == "n" then
+      local name = fragen("Neue Datei: ")
+      if name then starteProgramm(name, "edit", "/" .. fs.combine(pfad, name)) end
+    elseif taste == "d" then
+      local name = fragen("Neuer Ordner: ")
+      if name then pcall(fs.makeDir, fs.combine(pfad, name)) end
+    elseif taste == "l" and sel and sel.name ~= ".." then
+      local ziel = fs.combine(pfad, sel.name)
+      if fs.isReadOnly(ziel) then
+        fragen("Schreibgeschuetzt. (Enter) ")
+      elseif (fragen(sel.name .. " loeschen? (j/n) ") or ""):lower() == "j" then
+        fs.delete(ziel)
+      end
+    end
+  end
+end
+
+eingebaut.einstellungen = function()
+  local farben = {
+    colors.white, colors.orange, colors.magenta, colors.lightBlue, colors.yellow,
+    colors.lime, colors.pink, colors.gray, colors.lightGray, colors.cyan,
+    colors.purple, colors.blue, colors.brown, colors.green, colors.red, colors.black,
+  }
+  while true do
+    term.setBackgroundColor(colors.white)
+    term.clear()
+    term.setTextColor(colors.black)
+    term.setCursorPos(2, 2)
+    term.write("Hintergrundfarbe:")
+    for i, f in ipairs(farben) do
+      local x = 2 + ((i - 1) % 8) * 3
+      local y = 3 + math.floor((i - 1) / 8)
+      term.setCursorPos(x, y)
+      term.setBackgroundColor(f)
+      term.write(f == cfg.hintergrund and "[]" or "  ")
+    end
+    term.setBackgroundColor(colors.white)
+    term.setCursorPos(2, 6)
+    term.write("Uhr: ")
+    term.setBackgroundColor(colors.lightGray)
+    term.write(cfg.uhr == "echt" and " Echtzeit " or " Spielzeit ")
+    term.setBackgroundColor(colors.white)
+    term.setCursorPos(2, 8)
+    term.setTextColor(colors.gray)
+    term.write("Klicken zum Aendern")
+    local e, _, x, y = os.pullEvent()
+    if e == "mouse_click" then
+      if y == 3 or y == 4 then
+        local spalte = math.floor((x - 2) / 3)
+        local i = (y - 3) * 8 + spalte + 1
+        if x >= 2 and spalte < 8 and farben[i] then
+          cfg.hintergrund = farben[i]
+          speichereKonfig()
+          os.queueEvent("desktop_neu")
+        end
+      elseif y == 6 and x >= 7 then
+        cfg.uhr = (cfg.uhr == "echt") and "spiel" or "echt"
+        speichereKonfig()
+        os.queueEvent("desktop_neu")
+      end
+    end
+  end
+end
+
+eingebaut.ausfuehren = function()
+  term.setBackgroundColor(colors.white)
+  term.clear()
+  term.setTextColor(colors.black)
+  term.setCursorPos(2, 1)
+  term.write("Befehl (z. B. edit test):")
+  term.setCursorPos(2, 3)
+  term.setBackgroundColor(colors.lightGray)
+  term.clearLine()
+  term.setCursorBlink(true)
+  local befehl = read()
+  term.setCursorBlink(false)
+  local teile = {}
+  for wort in (befehl or ""):gmatch("%S+") do teile[#teile + 1] = wort end
+  if #teile > 0 then starteProgramm(teile[1], table.unpack(teile)) end
+end
+
+-- ================= Eingaben verteilen =================
+local function anAlle(e)
+  local f = fokus()
+  local liste = {}
+  for _, a in ipairs(apps) do liste[#liste + 1] = a end
+  local hintergrund = false
+  for _, a in ipairs(liste) do
+    if fortsetzen(a, e) and a ~= f and not a.minimiert then hintergrund = true end
+  end
+  -- Ausgaben unsichtbarer Fenster gesammelt nachzeichnen
+  if hintergrund and not zeichenTimer then zeichenTimer = os.startTimer(0.2) end
+end
+
+local function appUnter(x, y)
+  for i = #apps, 1, -1 do
+    local a = apps[i]
+    if not a.minimiert and x >= a.x and x < a.x + a.w and y >= a.y and y <= a.y + a.h then
+      return a
+    end
+  end
+end
+
+local function sendeMaus(app, typ, knopf, x, y)
+  if not app or app.beendet then return end
+  fortsetzen(app, { typ, knopf, x - app.x + 1, y - app.y, n = 4 })
+end
+
+local function menueKlick(y)
+  local liste, breite, oben = menueMasse()
+  local i = y - oben + 1
+  local e = liste[i]
+  menueOffen = false
+  neuZeichnen = true
+  if e and e.aktion then e.aktion() end
+end
+
+local function mausKlick(knopf, x, y)
+  -- Startmenue
+  if menueOffen then
+    local _, breite, oben = menueMasse()
+    if x <= breite and y >= oben and y < H then menueKlick(y); return end
+    menueOffen = false
+    neuZeichnen = true
+    if y ~= H then return end
+  end
+  -- Taskleiste
+  if y == H then
+    if x <= 7 then
+      menueOffen = not menueOffen
+      menueWahl = 1
+      neuZeichnen = true
+      return
+    end
+    for _, k in ipairs(taskKnoepfe) do
+      if x >= k.von and x <= k.bis then
+        if k.app == fokus() then
+          k.app.minimiert = true
+          sichtbarkeit()
+        else
+          nachVorne(k.app)
+        end
+        neuZeichnen = true
+        return
+      end
+    end
+    return
+  end
+  -- Fenster
+  local app = appUnter(x, y)
+  if app then
+    if app ~= fokus() then nachVorne(app) end
+    if y == app.y then
+      -- Titelleiste
+      if x >= app.x + app.w - 2 then entferne(app); return end
+      if x == app.x + app.w - 3 then maximieren(app); return end
+      if x >= app.x + app.w - 6 and x <= app.x + app.w - 4 then
+        app.minimiert = true; sichtbarkeit(); neuZeichnen = true; return
+      end
+      local jetzt = os.clock()
+      if jetzt - letzterKlick.zeit < 0.4 and letzterKlick.y == y then
+        maximieren(app)
+        letzterKlick.zeit = 0
+        return
+      end
+      letzterKlick = { zeit = jetzt, x = x, y = y }
+      ziehen = { app = app, art = "bewegen", dx = x - app.x }
+      return
+    end
+    -- rechte untere Ecke: Groesse aendern
+    if x == app.x + app.w - 1 and y == app.y + app.h then
+      ziehen = { app = app, art = "groesse" }
+      return
+    end
+    mausZiel = app
+    sendeMaus(app, "mouse_click", knopf, x, y)
+    return
+  end
+  -- Desktop-Symbole
+  for _, s in ipairs(symbole) do
+    if y == s.y and x >= s.von and x <= s.bis then startEintrag(s.eintrag); return end
+  end
+end
+
+local function mausZiehen(knopf, x, y)
+  if ziehen then
+    local a = ziehen.app
+    if ziehen.art == "bewegen" then
+      a.x = x - ziehen.dx
+      a.y = y
+      a.vorher = nil
+    else
+      a.w = x - a.x + 1
+      a.h = y - a.y
+    end
+    platziere(a)
+    neuZeichnen = true
+  elseif mausZiel then
+    sendeMaus(mausZiel, "mouse_drag", knopf, x, y)
+  end
+end
+
+local function mausLos(knopf, x, y)
+  if ziehen then
+    if ziehen.art == "groesse" then
+      local a = ziehen.app
+      a.ereignisse[#a.ereignisse + 1] = { "term_resize", n = 1 }
+    end
+    ziehen = nil
+    neuZeichnen = true
+  elseif mausZiel then
+    sendeMaus(mausZiel, "mouse_up", knopf, x, y)
+  end
+end
+
+local function menueTaste(k)
+  local liste = menueEintraege()
+  local function schritt(d)
+    repeat
+      menueWahl = (menueWahl - 1 + d) % #liste + 1
+    until not liste[menueWahl].trenner
+  end
+  if k == keys.up then schritt(-1)
+  elseif k == keys.down then schritt(1)
+  elseif k == keys.enter or k == keys.numPadEnter then
+    local e = liste[menueWahl]
+    menueOffen = false
+    if e and e.aktion then e.aktion() end
+  elseif k == keys.backspace then
+    menueOffen = false
+  end
+  neuZeichnen = true
+end
+
+-- ================= Hauptschleife =================
+local uhrTimer = os.startTimer(1)
+local alt = { gedrueckt = false, allein = false }
+
+local function hauptschleife()
+  zeichneAlles()
+  while laeuft do
+    local e = table.pack(os.pullEventRaw())
+    local typ = e[1]
+
+    if typ == "monitor_touch" and e[2] == monitorName then
+      mausKlick(1, e[3], e[4])
+      mausLos(1, e[3], e[4])
+    elseif typ == "mouse_click" and not monitorName then
+      mausKlick(e[2], e[3], e[4])
+    elseif typ == "mouse_drag" and not monitorName then
+      mausZiehen(e[2], e[3], e[4])
+    elseif typ == "mouse_up" and not monitorName then
+      mausLos(e[2], e[3], e[4])
+    elseif typ == "mouse_scroll" and not monitorName then
+      local app = appUnter(e[3], e[4])
+      if app and app == fokus() then sendeMaus(app, "mouse_scroll", e[2], e[3], e[4]) end
+    elseif typ == "key" or typ == "key_up" or typ == "char" or typ == "paste" then
+      -- Alt antippen = Startmenue
+      if typ == "key" and (e[2] == keys.leftAlt or e[2] == keys.rightAlt) then
+        alt.gedrueckt, alt.allein = true, true
+      elseif typ == "key_up" and (e[2] == keys.leftAlt or e[2] == keys.rightAlt) then
+        if alt.gedrueckt and alt.allein then
+          menueOffen = not menueOffen
+          menueWahl = 1
+          neuZeichnen = true
+        end
+        alt.gedrueckt = false
+      elseif typ == "key" then
+        alt.allein = false
+      end
+      if menueOffen then
+        if typ == "key" and e[2] ~= keys.leftAlt and e[2] ~= keys.rightAlt then menueTaste(e[2]) end
+      else
+        local f = fokus()
+        if f then fortsetzen(f, e) end
+      end
+    elseif typ == "terminate" then
+      local f = fokus()
+      if f then fortsetzen(f, e) end
+    elseif typ == "timer" and e[2] == uhrTimer then
+      uhrTimer = os.startTimer(1)
+      if not menueOffen then
+        zeichneTaskleiste()
+        local f = fokus()
+        if f and not f.beendet then f.win.restoreCursor() end
+      end
+      anAlle(e)
+    elseif typ == "timer" and e[2] == zeichenTimer then
+      zeichenTimer = nil
+      neuZeichnen = true
+    elseif typ:sub(1, 6) == "mouse_" then
+      -- Monitor-Betrieb: Maus des Computers ignorieren
+    elseif typ == "desktop_neu" then
+      neuZeichnen = true
+    elseif typ == "term_resize" or (typ == "monitor_resize" and e[2] == monitorName) then
+      W, H = native.getSize()
+      for _, a in ipairs(apps) do platziere(a) end
+      neuZeichnen = true
+      anAlle({ "term_resize", n = 1 })
+    else
+      anAlle(e)
+    end
+
+    -- aufgestaute Ereignisse (z. B. Groessenaenderung) zustellen
+    for _, a in ipairs(apps) do
+      while #a.ereignisse > 0 do
+        fortsetzen(a, table.remove(a.ereignisse, 1))
+      end
+    end
+
+    if neuZeichnen then zeichneAlles() end
+  end
+end
+
+local ok, fehler = pcall(hauptschleife)
+term.redirect(native)
+native.setBackgroundColor(colors.black)
+native.setTextColor(colors.white)
+native.clear()
+native.setCursorPos(1, 1)
+if not ok then printError("Desktop-Fehler: " .. tostring(fehler)) end

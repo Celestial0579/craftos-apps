@@ -28,6 +28,13 @@ Fenster der Turtle bzw. des Computers ziehen.
 | `spielerabwehr.lua` | Melee Turtle | `spielerabwehr <radius> <erlaubt1> [...]` |
 | `bodyguard.lua` | Melee Turtle | `bodyguard <besitzer> [abstand] [schutzradius]` |
 | `office.lua` | Computer | `office` |
+| `desktop.lua` | Erweiterter Computer | `desktop`, `desktop monitor` |
+
+`desktop.lua` ist eine Fensteroberfläche mit Maus: Fenster verschieben,
+Größe ändern, minimieren/maximieren, Taskleiste mit Uhr, Startmenü (Klick
+auf Start oder Alt antippen), Desktop-Symbole, Dateimanager und
+Einstellungen. Office, Browser und Mail erscheinen automatisch, wenn sie
+im Hauptverzeichnis liegen.
 
 `kampf.lua` ist die gemeinsame Bibliothek der Melee-Programme und muss
 im selben Ordner liegen.

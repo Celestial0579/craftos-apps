@@ -10,6 +10,7 @@
 --   install kampf      - Tierfarm, Monster-/Spielerabwehr, Bodyguard (Melee Turtle)
 --   install office     - Office (Computer)
 --   install netz       - Internet: IP-Stack, Router, DHCP, DNS, Web, Mail
+--   install desktop    - Fensteroberflaeche mit Maus (erweiterter Computer)
 --   install alles      - alles
 -- Vorhandene Dateien werden ueberschrieben (Updates). Einstellungen und
 -- Spielstaende (holz_home, berg_auftrag ...) bleiben erhalten.
@@ -24,8 +25,9 @@ local PAKETE = {
   office  = { "office.lua" },
   netz    = { "ipstack.lua", "ui.lua", "netzwerk.lua", "router.lua", "dhcpserver.lua",
               "dnsserver.lua", "webserver.lua", "browser.lua", "mailserver.lua", "mail.lua" },
+  desktop = { "desktop.lua" },
 }
-local REIHENFOLGE = { "holz", "bergbau", "feld", "kampf", "office", "netz" }
+local REIHENFOLGE = { "holz", "bergbau", "feld", "kampf", "office", "netz", "desktop" }
 
 local args = { ... }
 local wahl = args[1] and args[1]:lower()
