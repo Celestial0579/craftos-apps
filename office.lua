@@ -9,8 +9,10 @@
 -- Pocket Computern. Drucken geht mit einem angeschlossenen Drucker.
 -- Dokumente liegen in /dokumente (.txt = Text, .tab = Tabelle).
 --
--- Bedienung: Strg druecken und loslassen oeffnet das Menue unten.
--- Direkt: Strg+S speichern, Strg+P drucken, Strg+F suchen (Text).
+-- Bedienung: F1, Strg (druecken und loslassen) oder Klick auf [Menue] oben
+-- rechts oeffnet das Menue. Darin: Pfeile + Enter, Buchstabe oder Mausklick.
+-- Direkt: Strg+S speichern, Strg+P drucken, Strg+F suchen (Text),
+-- Strg+G gehe zu, Strg+Q beenden.
 
 local ORDNER = "/dokumente"
 local W, H = term.getSize()
@@ -52,7 +54,13 @@ local function zeileFuellen(y, text, vorne, hinten)
   schreibe(1, y, text, vorne, hinten)
 end
 
-local function leiste(text) zeileFuellen(1, " " .. text, F.leisteText, F.leiste) end
+-- Knopf oben rechts, der das Menue oeffnet
+local MENUE_KNOPF = "[Menue]"
+local function leiste(text, mitKnopf)
+  zeileFuellen(1, " " .. text, F.leisteText, F.leiste)
+  if mitKnopf then schreibe(W - #MENUE_KNOPF + 1, 1, MENUE_KNOPF, F.taste, F.leiste) end
+end
+local function istMenueKnopf(x, y) return y == 1 and x >= W - #MENUE_KNOPF + 1 end
 local function fuss(text) zeileFuellen(H, " " .. text, F.fussText, F.fuss) end
 
 local function warteTaste()
@@ -93,34 +101,64 @@ local function jaNein(frage)
   end
 end
 
--- Menue unten: optionen = { {"S", "Speichern"}, ... }. Gibt den Buchstaben zurueck.
-local function fussMenue(optionen)
+-- Aufklappmenue oben rechts. optionen = { {"S", "Speichern", "Strg+S"}, ... }
+-- Auswahl mit Pfeilen + Enter, mit dem Buchstaben oder per Mausklick.
+-- Ruecktaste, Strg, F1 oder ein Klick daneben schliesst es.
+-- Gibt den Buchstaben der Option zurueck oder nil.
+local function menue(optionen)
   term.setCursorBlink(false)
-  zeileFuellen(H, "", F.fussText, F.fuss)
-  local x, bereiche = 2, {}
+  local breite = 0
   for _, o in ipairs(optionen) do
-    local rest = o[2]:sub(2)
-    if x + #o[2] + 1 > W then break end
-    schreibe(x, H, o[2]:sub(1, 1), F.taste, F.fuss)
-    schreibe(x + 1, H, rest, F.fussText, F.fuss)
-    bereiche[#bereiche + 1] = { von = x, bis = x + #o[2] - 1, taste = o[1] }
-    x = x + #o[2] + 2
+    breite = math.max(breite, #o[2] + #(o[3] or "") + 7)
   end
+  breite = math.min(breite, W)
+  local x0 = W - breite + 1
+  local y0 = 2
+  local anzahl = math.min(#optionen, H - 2)
+  local wahl = 1
+
+  local function zeichne()
+    for i = 1, anzahl do
+      local o = optionen[i]
+      local rechts = o[3] or ""
+      local links = " " .. o[1] .. "  " .. o[2]
+      local luecke = math.max(1, breite - #links - #rechts - 1)
+      local text = (links .. string.rep(" ", luecke) .. rechts .. " "):sub(1, breite)
+      if i == wahl then
+        schreibe(x0, y0 + i - 1, text, F.auswahlTxt, F.auswahl)
+      else
+        schreibe(x0, y0 + i - 1, text, F.kopfText, F.kopf)
+        schreibe(x0 + 1, y0 + i - 1, o[1], F.leiste, F.kopf)   -- Buchstabe hervorheben
+      end
+    end
+    fuss("Pfeile+Enter, Buchstabe oder Klick | Ruecktaste = zu")
+  end
+
   while true do
+    zeichne()
     local e, a, b, c = os.pullEvent()
-    if e == "char" then
+    if e == "key" then
+      if a == keys.up then wahl = (wahl - 2) % anzahl + 1
+      elseif a == keys.down or a == keys.tab then wahl = wahl % anzahl + 1
+      elseif a == keys.home then wahl = 1
+      elseif a == keys["end"] then wahl = anzahl
+      elseif a == keys.enter or a == keys.numPadEnter or a == keys.space then
+        return optionen[wahl][1]
+      elseif a == keys.backspace or a == keys.f1 or a == keys.leftCtrl
+        or a == keys.rightCtrl then
+        return nil
+      end
+      -- andere Tasten (Buchstaben) kommen gleich als "char"-Ereignis
+    elseif e == "char" then
       for _, o in ipairs(optionen) do
         if o[1]:lower() == a:lower() then return o[1] end
       end
-    elseif e == "key" then
-      if a ~= keys.leftCtrl and a ~= keys.rightCtrl then return nil end
     elseif e == "mouse_click" then
-      if c == H then
-        for _, br in ipairs(bereiche) do
-          if b >= br.von and b <= br.bis then return br.taste end
-        end
-      end
+      local i = c - y0 + 1
+      if b >= x0 and i >= 1 and i <= anzahl then return optionen[i][1] end
       return nil
+    elseif e == "mouse_scroll" then
+      wahl = math.max(1, math.min(anzahl, wahl + a))
     end
   end
 end
@@ -294,12 +332,12 @@ local function textEditor(pfad)
   local function zeichne()
     sichtbarMachen()
     term.setCursorBlink(false)
-    leiste("Text: " .. name .. (geaendert and " *" or ""))
+    leiste("Text: " .. name .. (geaendert and " *" or ""), true)
     for i = 1, hoehe do
       local l = zeilen[sy + i]
       zeileFuellen(i + 1, l and l:sub(sx + 1, sx + W) or "", F.text, F.hinter)
     end
-    fuss("Z " .. cy .. " S " .. cx .. " | " .. woerter() .. " Woerter | Strg = Menue")
+    fuss("Z " .. cy .. " S " .. cx .. " | " .. woerter() .. " Woerter | F1/Strg = Menue")
     farbe(F.text, F.hinter)
     term.setCursorPos(cx - sx, cy - sy + 1)
     term.setCursorBlink(true)
@@ -371,10 +409,13 @@ local function textEditor(pfad)
   end
 
   local MENUE = {
-    { "S", "Speichern" }, { "P", "Drucken" }, { "F", "Finden" }, { "N", "Naechster" },
-    { "G", "Gehe zu" }, { "W", "Woerter" }, { "B", "Beenden" },
+    { "S", "Speichern", "Strg+S" }, { "P", "Drucken", "Strg+P" },
+    { "F", "Suchen", "Strg+F" }, { "N", "Weitersuchen", "" },
+    { "G", "Gehe zu Zeile", "Strg+G" }, { "W", "Woerter zaehlen", "" },
+    { "B", "Beenden", "Strg+Q" },
   }
-  local KUERZEL = { [keys.s] = "S", [keys.p] = "P", [keys.f] = "F", [keys.g] = "G" }
+  local KUERZEL = { [keys.s] = "S", [keys.p] = "P", [keys.f] = "F", [keys.g] = "G",
+                    [keys.q] = "B" }
 
   while true do
     zeichne()
@@ -384,10 +425,10 @@ local function textEditor(pfad)
     elseif e == "paste" then
       einfuegen(a)
     elseif e == "key_up" and istStrg(a) then
-      local menue = strg.gedrueckt and not strg.benutzt
+      local oeffnen = strg.gedrueckt and not strg.benutzt
       strg.gedrueckt = false
-      if menue then
-        local t = fussMenue(MENUE)
+      if oeffnen then
+        local t = menue(MENUE)
         if t and befehl(t) then break end
       end
     elseif e == "key" then
@@ -397,6 +438,9 @@ local function textEditor(pfad)
       elseif strg.gedrueckt then
         strg.benutzt = true
         if KUERZEL[a] and befehl(KUERZEL[a]) then break end
+      elseif a == keys.f1 then
+        local t = menue(MENUE)
+        if t and befehl(t) then break end
       elseif a == keys.left then
         if cx > 1 then cx = cx - 1 elseif cy > 1 then cy = cy - 1; cx = #zeilen[cy] + 1 end
       elseif a == keys.right then
@@ -437,6 +481,9 @@ local function textEditor(pfad)
       elseif a == keys.tab then
         einfuegen("  ")
       end
+    elseif e == "mouse_click" and istMenueKnopf(b, c) then
+      local t = menue(MENUE)
+      if t and befehl(t) then break end
     elseif e == "mouse_click" then
       if c >= 2 and c <= H - 1 then
         cy = math.max(1, math.min(#zeilen, sy + c - 1))
@@ -611,7 +658,7 @@ local function tabelle(pfad)
     sichtbarMachen()
     term.setCursorBlink(false)
     local wert = auswerter(daten.zellen)
-    leiste("Tabelle: " .. name .. (geaendert and " *" or ""))
+    leiste("Tabelle: " .. name .. (geaendert and " *" or ""), true)
     local key = buchstabe(sp) .. ze
     zeileFuellen(2, " " .. key .. ": " .. (daten.zellen[key] or ""), F.formel, F.hinter)
     local spalten = sichtbareSpalten()
@@ -638,7 +685,7 @@ local function tabelle(pfad)
         schreibe(s.x, y, formatiere(v, breiteVon(s.s)), vorne, hinten)
       end
     end
-    fuss("Enter = bearbeiten | Entf = leeren | Strg = Menue")
+    fuss("Enter = bearbeiten | Entf = leeren | F1/Strg = Menue")
   end
 
   local function speichern()
@@ -740,10 +787,12 @@ local function tabelle(pfad)
   end
 
   local MENUE = {
-    { "S", "Speichern" }, { "P", "Drucken" }, { "C", "CSV" }, { "R", "Breite" },
-    { "G", "Gehe zu" }, { "H", "Hilfe" }, { "B", "Beenden" },
+    { "S", "Speichern", "Strg+S" }, { "P", "Drucken", "Strg+P" },
+    { "C", "Als CSV exportieren", "" }, { "R", "Spaltenbreite", "" },
+    { "G", "Gehe zu Zelle", "Strg+G" }, { "H", "Formel-Hilfe", "" },
+    { "B", "Beenden", "Strg+Q" },
   }
-  local KUERZEL = { [keys.s] = "S", [keys.p] = "P", [keys.g] = "G" }
+  local KUERZEL = { [keys.s] = "S", [keys.p] = "P", [keys.g] = "G", [keys.q] = "B" }
 
   while true do
     zeichne()
@@ -753,10 +802,10 @@ local function tabelle(pfad)
     elseif e == "paste" then
       bearbeite(a)
     elseif e == "key_up" and istStrg(a) then
-      local menue = strg.gedrueckt and not strg.benutzt
+      local oeffnen = strg.gedrueckt and not strg.benutzt
       strg.gedrueckt = false
-      if menue then
-        local t = fussMenue(MENUE)
+      if oeffnen then
+        local t = menue(MENUE)
         if t and befehl(t) then break end
       end
     elseif e == "key" then
@@ -765,6 +814,9 @@ local function tabelle(pfad)
       elseif strg.gedrueckt then
         strg.benutzt = true
         if KUERZEL[a] and befehl(KUERZEL[a]) then break end
+      elseif a == keys.f1 then
+        local t = menue(MENUE)
+        if t and befehl(t) then break end
       elseif a == keys.left then sp = math.max(1, sp - 1)
       elseif a == keys.right or a == keys.tab then sp = math.min(MAX_SPALTE, sp + 1)
       elseif a == keys.up then ze = math.max(1, ze - 1)
@@ -778,6 +830,9 @@ local function tabelle(pfad)
         local key = buchstabe(sp) .. ze
         if daten.zellen[key] then daten.zellen[key] = nil; geaendert = true end
       end
+    elseif e == "mouse_click" and istMenueKnopf(b, c) then
+      local t = menue(MENUE)
+      if t and befehl(t) then break end
     elseif e == "mouse_click" then
       if c >= ERSTE and b > LABEL then
         for _, s in ipairs(sichtbareSpalten()) do
