@@ -22,7 +22,13 @@
 -- weitere parallele Ablaeufe (z. B. eine Verbindung pro Client).
 --
 -- Konfiguration: /etc/netz.cfg (anlegen mit "netzwerk einrichten").
--- Pro Computer immer nur EIN Netzwerkprogramm gleichzeitig laufen lassen.
+-- Pro Computer immer nur EIN Netzwerkprogramm gleichzeitig laufen lassen -
+-- ausser unter dem Desktop: der startet den Stack einmal als Dienst
+-- (ip.dienst + ip.netzSchleife), und alle Programme in seinen Fenstern
+-- teilen sich diese eine Instanz.
+
+-- Laeuft der Stack schon als gemeinsamer Dienst, dieselbe Instanz nehmen.
+if _G.__ipstack then return _G.__ipstack end
 
 local S = {}
 
@@ -741,32 +747,82 @@ function S.ping(ziel, sekunden, ttl)
   end
 end
 
+-- ================= Gemeinsamer Dienst =================
+-- Fuer den Desktop: Konfiguration und Modems einmal oeffnen, danach liefert
+-- require("ipstack") in jedem Programm diese Instanz. Der Aufrufer muss
+-- S.netzSchleife (und S.dhcpWennNoetig) selbst als Hintergrundablauf
+-- laufen lassen und ihm ALLE Ereignisse ausser Tastatur/Maus geben.
+S.istDienst = false
+S.netzSchleife = netzSchleife
+
+function S.dienst()
+  if S.istDienst then return S end
+  S.ladeKonfig()
+  S.oeffneSchnittstellen()
+  S.istDienst = true
+  _G.__ipstack = S
+  return S
+end
+
+function S.dienstStoppen()
+  if _G.__ipstack == S then _G.__ipstack = nil end
+  S.istDienst = false
+end
+
+function S.dhcpWennNoetig()
+  if S.cfg.dhcp and not S.ifs[1].ip then
+    print("Hole Adresse per DHCP ...")
+    if S.dhcpHolen() then
+      print("Adresse: " .. S.meineIp())
+      return true
+    end
+    printError("Kein DHCP-Server gefunden.")
+    return false
+  end
+  return true
+end
+
 -- ================= Ablaufsteuerung =================
-local prozesse = {}
+-- Jeder Aufruf von S.starte hat seine eigene Prozessliste ("Plan"). Neue
+-- Prozesse (S.prozess) landen im Plan des Ablaufs, der sie startet - so
+-- kommen sich zwei Programme mit gemeinsamem Stack nicht in die Quere.
+local zuordnung = setmetatable({}, { __mode = "k" })   -- Coroutine -> Plan
 
 function S.prozess(fn, name)
-  prozesse[#prozesse + 1] = { co = coroutine.create(fn), name = name or "prozess" }
+  local plan = zuordnung[coroutine.running()]
+  if not plan then error("ip.prozess geht nur innerhalb von ip.starte", 2) end
+  local p = { co = coroutine.create(fn), name = name or "prozess" }
+  zuordnung[p.co] = plan
+  plan.prozesse[#plan.prozesse + 1] = p
 end
 
 function S.starte(haupt)
-  S.ladeKonfig()
-  S.oeffneSchnittstellen()
-  local hauptP = { co = coroutine.create(function()
-    if S.cfg.dhcp and not S.ifs[1].ip then
-      print("Hole Adresse per DHCP ...")
-      if S.dhcpHolen() then
-        print("Adresse: " .. S.meineIp())
-      else
-        printError("Kein DHCP-Server gefunden.")
+  local plan = { prozesse = {} }
+  local hauptP
+  if S.istDienst then
+    -- Stack laeuft schon (Desktop): nur das Programm selbst ausfuehren
+    hauptP = { co = coroutine.create(function()
+      if S.cfg.dhcp and not S.meineIp() then
+        print("Warte auf Adresse ...")
+        warte(function() return S.meineIp() end, 15)
       end
-    end
-    return haupt()
-  end), name = "haupt" }
-  prozesse = { { co = coroutine.create(netzSchleife), name = "netz" }, hauptP }
+      return haupt()
+    end), name = "haupt" }
+    plan.prozesse = { hauptP }
+  else
+    S.ladeKonfig()
+    S.oeffneSchnittstellen()
+    hauptP = { co = coroutine.create(function()
+      S.dhcpWennNoetig()
+      return haupt()
+    end), name = "haupt" }
+    plan.prozesse = { { co = coroutine.create(netzSchleife), name = "netz" }, hauptP }
+  end
+  for _, p in ipairs(plan.prozesse) do zuordnung[p.co] = plan end
   local ereignis = { n = 0 }
   while true do
     local liste = {}
-    for _, p in ipairs(prozesse) do liste[#liste + 1] = p end
+    for _, p in ipairs(plan.prozesse) do liste[#liste + 1] = p end
     for _, p in ipairs(liste) do
       if coroutine.status(p.co) ~= "dead" then
         local ok, filter
@@ -788,13 +844,13 @@ function S.starte(haupt)
     end
     if coroutine.status(hauptP.co) == "dead" then return end
     local neu = {}
-    for _, p in ipairs(prozesse) do
+    for _, p in ipairs(plan.prozesse) do
       if coroutine.status(p.co) ~= "dead" then neu[#neu + 1] = p end
     end
-    prozesse = neu
+    plan.prozesse = neu
     -- neu gestartete Prozesse sofort anlaufen lassen
     local frisch = false
-    for _, p in ipairs(prozesse) do if not p.gestartet then frisch = true end end
+    for _, p in ipairs(plan.prozesse) do if not p.gestartet then frisch = true end end
     if frisch then
       ereignis = { n = 0, "ip_start" }
       ereignis.n = 1

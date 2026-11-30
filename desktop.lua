@@ -76,6 +76,8 @@ local laeuft = true
 local neuZeichnen = true
 local zeichenTimer = nil
 local naechsteNr = 0
+local netz = nil           -- gemeinsamer IP-Stack (falls vorhanden)
+local netzFehler = nil
 
 -- ================= Programme =================
 local starteProgramm, starteFunktion   -- weiter unten
@@ -300,6 +302,11 @@ local function zeichneTaskleiste()
   schreibe(1, H, string.rep(" ", W), C.taskText, C.taskleiste)
   schreibe(1, H, " Start ", C.startText, menueOffen and colors.lime or C.start)
   local uhr = " " .. uhrText() .. " "
+  if netz then
+    uhr = " " .. (netz.meineIp() or "kein Netz") .. " |" .. uhr
+  elseif netzFehler then
+    uhr = " Netzfehler |" .. uhr
+  end
   local x = 9
   local f = fokus()
   for _, a in ipairs(apps) do
@@ -570,8 +577,53 @@ eingebaut.ausfuehren = function()
   if #teile > 0 then starteProgramm(teile[1], table.unpack(teile)) end
 end
 
+-- ================= Hintergrunddienste (IP-Stack) =================
+-- Laeuft /ipstack.lua mit /etc/netz.cfg, startet der Desktop den Stack
+-- einmal; alle Netzwerkprogramme in den Fenstern teilen sich ihn.
+local dienste = {}
+
+local function fortsetzenDienst(d, e)
+  if d.tot then return end
+  if d.filter and e[1] ~= d.filter and e[1] ~= "terminate" then return end
+  local vorher = term.redirect(d.term)
+  local ok, filter = coroutine.resume(d.co, table.unpack(e, 1, e.n or #e))
+  d.term = term.current()
+  term.redirect(vorher)
+  if not ok then
+    d.tot = true
+    netzFehler = d.name .. ": " .. tostring(filter)
+    neuZeichnen = true
+  elseif coroutine.status(d.co) == "dead" then
+    d.tot = true
+  else
+    d.filter = filter
+  end
+end
+
+local function starteDienst(name, fn)
+  local d = { name = name, co = coroutine.create(fn) }
+  d.term = window.create(native, 1, 1, W, H - 1, false)   -- Ausgaben unsichtbar
+  dienste[#dienste + 1] = d
+  fortsetzenDienst(d, { n = 0 })
+end
+
+local function netzStarten()
+  if not (fs.exists("/ipstack.lua") and fs.exists("/etc/netz.cfg")) then return end
+  local okR, modul = pcall(require, "ipstack")
+  if not okR or type(modul) ~= "table" or not modul.dienst then
+    netzFehler = "ipstack: " .. tostring(modul)
+    return
+  end
+  local okD, fehler = pcall(modul.dienst)
+  if not okD then netzFehler = tostring(fehler); return end
+  netz = modul
+  starteDienst("netz", modul.netzSchleife)
+  starteDienst("dhcp", function() modul.dhcpWennNoetig() end)
+end
+
 -- ================= Eingaben verteilen =================
 local function anAlle(e)
+  for _, d in ipairs(dienste) do fortsetzenDienst(d, e) end
   local f = fokus()
   local liste = {}
   for _, a in ipairs(apps) do liste[#liste + 1] = a end
@@ -803,7 +855,9 @@ local function hauptschleife()
   end
 end
 
+netzStarten()
 local ok, fehler = pcall(hauptschleife)
+if netz then netz.dienstStoppen() end
 term.redirect(native)
 native.setBackgroundColor(colors.black)
 native.setTextColor(colors.white)
