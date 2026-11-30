@@ -26,6 +26,23 @@ local MIN_SPRIT  = 80
 local besitzer = args[1]
 if not besitzer then
   print("Aufruf: bodyguard <besitzer> [abstand] [schutzradius]")
+  print("Test:   bodyguard test [reichweite]  - zeigt, was der Sensor sieht")
+  return
+end
+
+-- Testmodus: einmal scannen und alles anzeigen, was der Sensor meldet
+if besitzer == "test" then
+  K.name = "bodyguard"
+  local weite = tonumber(args[2]) or 8
+  if not K.hat("umwelt") then print("Kein Environment Detector (weder angelegt noch im Inventar)."); return end
+  local seite = K.ruesteAus("umwelt")
+  print("Sensor an Seite: " .. tostring(seite) .. ", Typ: " .. tostring(seite and peripheral.getType(seite)))
+  local liste, fehler = K.scanne(weite)
+  if not liste then printError("Scan fehlgeschlagen: " .. tostring(fehler)); return end
+  print(#liste .. " Wesen in Reichweite " .. weite .. ":")
+  for _, e in ipairs(liste) do
+    print("  '" .. e.name .. "'  bei " .. (e.x - K.pos.x) .. "," .. (e.y - K.pos.y) .. "," .. (e.z - K.pos.z))
+  end
   return
 end
 local abstand = tonumber(args[2]) or 3
@@ -46,6 +63,8 @@ end
 local mitGps = ort ~= nil and K.hat("spieler")
 print("Bodyguard fuer " .. besitzer .. " (Abstand " .. abstand .. ", Schutz " .. schutz .. ")")
 
+local scanWeite = SCAN_WEITE
+local letzteListe = {}
 local letzteMeldung = 0
 local function melde(text)
   if os.clock() - letzteMeldung > 10 then print(text); letzteMeldung = os.clock() end
@@ -55,10 +74,26 @@ while true do
   K.tanken(K.MIN_SPRIT)
   if not K.genugSprit(MIN_SPRIT) then melde("Sprit fast leer - bitte Kohle geben!") end
 
-  local liste = K.scanne(SCAN_WEITE) or {}
+  local liste, fehler = K.scanne(scanWeite)
+  if not liste then
+    local f = tostring(fehler):lower()
+    if (f:find("range") or f:find("radius") or f:find("reichweite")) and scanWeite > 4 then
+      scanWeite = math.floor(scanWeite / 2)     -- Reichweite zu gross: kleiner versuchen
+      melde("Sensor: " .. tostring(fehler) .. " - nehme Reichweite " .. scanWeite)
+    elseif f:find("cooldown") then
+      sleep(0.5)                                 -- Abklingzeit: alte Liste weiter nutzen
+    else
+      melde("Sensor: " .. tostring(fehler))
+    end
+    liste = letzteListe
+  else
+    letzteListe = liste
+  end
   local chef
+  local ziel = besitzer:lower()
   for _, e in ipairs(liste) do
-    if e.name:lower() == besitzer:lower() then chef = e; break end
+    local n = e.name:lower():gsub("\194?\167.", "")   -- Farbcodes entfernen
+    if n == ziel then chef = e; break end
   end
   if not chef and mitGps then
     -- ausserhalb der Sensorreichweite: per Player Detector + GPS suchen
@@ -71,7 +106,9 @@ while true do
   end
 
   if not chef then
-    melde(besitzer .. " nicht in Sicht - warte.")
+    local gesehen = {}
+    for i = 1, math.min(5, #liste) do gesehen[i] = "'" .. liste[i].name .. "'" end
+    melde(besitzer .. " nicht in Sicht. Ich sehe: " .. (#gesehen > 0 and table.concat(gesehen, ", ") or "niemanden"))
     sleep(1)
   else
     -- naechstes Monster in der Naehe des Besitzers

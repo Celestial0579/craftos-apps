@@ -169,9 +169,10 @@ end
 -- Liste der Wesen in Reichweite, mit Zellen-Koordinaten (Welt bzw. eigenes System)
 function K.scanne(reichweite)
   local seite = K.ruesteAus("umwelt")
-  if not seite then return nil end
-  local ok, daten = pcall(peripheral.call, seite, "scanEntities", reichweite)
-  if not ok or type(daten) ~= "table" then return nil end
+  if not seite then return nil, "Kein Environment Detector angelegt" end
+  local ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
+  if not ok then return nil, tostring(daten) end
+  if type(daten) ~= "table" then return nil, tostring(fehler or daten) end
   local liste = {}
   for _, e in ipairs(daten) do
     if e.x and e.y and e.z then
