@@ -183,10 +183,18 @@ function K.scanne(reichweite)
   -- Bis Reichweite 8 ist der Scan kostenlos; darueber verlangt Advanced
   -- Peripherals so viel Sprit, dass er praktisch immer scheitert.
   reichweite = math.min(reichweite, K.SCAN_MAX)
-  local ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
-  if ok and type(daten) ~= "table" and tostring(fehler):lower():find("fuel") then
-    K.tanken(K.TANK_ZIEL)
+  local ok, daten, fehler
+  for versuch = 1, 12 do
     ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
+    if not ok or type(daten) == "table" then break end
+    local f = tostring(fehler):lower()
+    if f:find("cooldown") then
+      sleep(0.5)                                 -- Sensor braucht eine Pause zwischen Scans
+    elseif f:find("fuel") and versuch == 1 then
+      K.tanken(K.TANK_ZIEL)
+    else
+      break
+    end
   end
   if not ok then return nil, tostring(daten) end
   if type(daten) ~= "table" then
@@ -557,20 +565,21 @@ end
 -- Die Wesen ringsum (am besten der Besitzer, der still steht) scheinen sich
 -- genau gegen die Fahrtrichtung zu bewegen - daraus ergibt sich die Richtung.
 function K.richtungPerSensor()
-  local vorher = K.scanne(K.SCAN_MAX)
-  if not vorher or #vorher == 0 then return false end
+  local vorher, f1 = K.scanne(K.SCAN_MAX)
+  if not vorher then return false, "Scan vorher: " .. tostring(f1) end
+  if #vorher == 0 then return false, "niemand in Sensorreichweite" end
   local gefahren = false
   for _ = 1, 4 do
     if not turtle.detect() and turtle.forward() then gefahren = true; break end
     turtle.turnRight()
   end
-  if not gefahren then return false end
-  local nachher = K.scanne(K.SCAN_MAX)
+  if not gefahren then return false, "kein Platz zum Fahren" end
+  local nachher, f2 = K.scanne(K.SCAN_MAX)
   for _ = 1, 10 do
     if turtle.back() then break end
     sleep(0.3)
   end
-  if not nachher then return false end
+  if not nachher then return false, "Scan nachher: " .. tostring(f2) end
   local stimmen = { [0] = 0, 0, 0, 0 }
   for _, a in ipairs(vorher) do
     for _, b in ipairs(nachher) do
@@ -587,7 +596,7 @@ function K.richtungPerSensor()
   for f = 0, 3 do
     if stimmen[f] > anzahl then beste, anzahl = f, stimmen[f] end
   end
-  if not beste then return false end
+  if not beste then return false, "keine passende Verschiebung erkannt" end
   K.pos.f = beste
   K.speichern()
   return true

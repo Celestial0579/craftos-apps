@@ -103,10 +103,11 @@ print("Besitzer erkannt (" .. tostring(chefUuid):sub(1, 8) .. "...).")
 -- die falsche Richtung und schluege daneben. Darum messen.
 if not ort then
   print("Bleib kurz stehen - ich messe meine Blickrichtung ...")
-  if K.richtungPerSensor() then
+  local gemessen, grund = K.richtungPerSensor()
+  if gemessen then
     print("Blickrichtung: " .. K.RICHTUNGSNAME[K.pos.f])
   else
-    print("Messen ging nicht (kein Platz zum Fahren?).")
+    print("Messen ging nicht: " .. tostring(grund))
     K.pos.f = K.frageRichtung()
   end
 end
@@ -126,8 +127,6 @@ while true do
     if (f:find("range") or f:find("radius") or f:find("reichweite")) and scanWeite > 4 then
       scanWeite = math.floor(scanWeite / 2)     -- Reichweite zu gross: kleiner versuchen
       melde("Sensor: " .. tostring(fehler) .. " - nehme Reichweite " .. scanWeite)
-    elseif f:find("cooldown") then
-      sleep(0.5)                                 -- Abklingzeit: alte Liste weiter nutzen
     else
       melde("Sensor: " .. tostring(fehler))
     end
