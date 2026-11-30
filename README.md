@@ -82,6 +82,27 @@ damit sie nach jedem Neustart wieder laufen.
 
 Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
 
+### Internet aus mehreren Basen
+
+- **Backbone** über Ender-Modems (z. B. `100.64.0.0/24`), jede Basis ein
+  eigenes Netz (`10.N.0.0/24`) hinter einem Router mit zwei Modems.
+- **Automatisches Routing** (`bgp.lua`, angelehnt an BGP): jede Basis hat
+  eine AS-Nummer; die Router finden sich per Hello (UDP 179) selbst, bauen
+  Sitzungen auf (TCP 179) und melden sich ihre Netze mit AS-Pfad.
+  Schleifenschutz über den Pfad, bester Weg = kürzester Pfad, ausgefallene
+  Nachbarn werden nach 35 s zurückgezogen. Ein zentraler Kern-Router ist
+  damit nicht nötig.
+- **Firewall** (`/etc/firewall.cfg`): Regeln für Pakete an den Computer
+  (`ein`) und durchgeleitete Pakete (`weiter`), mit Verbindungsverfolgung –
+  Antworten kommen immer durch. Der Netz-Assistent legt für Router einen
+  Grundschutz an: aus der Basis alles, von draußen nur freigegebene Server.
+
+```
+standard weiter sperren
+erlauben weiter von 10.1.0.0/24
+erlauben weiter tcp nach 10.1.0.10 port 80
+```
+
 Gemeinsam haben die Turtle-Programme:
 
 - GPS (Ender-Modem) für Position und Blickrichtung, optional

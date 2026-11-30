@@ -201,17 +201,65 @@ local function router()
       end
     end
   end
-  if #cfg.schnittstellen < 2 then
-    ui.meldung("Ein Router braucht mindestens zwei Modems mit Adresse.")
+  if #cfg.schnittstellen == 0 then
+    ui.meldung("Kein Modem mit Adresse - abgebrochen.")
+    return
+  end
+
+  neueSeite("Router: Wege")
+  hinweis("Automatisches Routing (wie BGP): Die Router im Backbone finden sich selbst und melden sich gegenseitig ihre Netze. Eine neue Basis ist dann ohne Eingriff ueberall erreichbar. Jede Basis bekommt dafuer eine eigene AS-Nummer (z. B. 65001, 65002 ...).")
+  if ui.jaNein("Automatisches Routing benutzen?") then
+    local as = tonumber(frageText("AS-Nummer dieser Basis:", "65001", "^%d+$", "Bitte eine Zahl."))
+    cfg.bgp = { as = as, auto = true }
+  elseif #cfg.schnittstellen < 2 then
+    ui.meldung("Ohne automatisches Routing braucht ein Router mindestens zwei Modems.")
     return
   end
   cfg.gateway = frageIp("Standard-Gateway (leer = keins):")
   cfg.dns = frageIp("DNS-Server (leer = keiner):")
-  while ui.jaNein("Eine statische Route hinzufuegen?") do
-    local netz = frageIp("  Zielnetz, z. B. 10.2.0.0:", nil, true)
-    local maske = frageText("  Maske:", "255.255.255.0")
-    local via = frageIp("  ueber Router-IP:", nil, true)
-    cfg.routen[#cfg.routen + 1] = { netz = netz, maske = maske, via = via }
+  if not cfg.bgp then
+    while ui.jaNein("Eine statische Route hinzufuegen?") do
+      local netz = frageIp("  Zielnetz, z. B. 10.2.0.0:", nil, true)
+      local maske = frageText("  Maske:", "255.255.255.0")
+      local via = frageIp("  ueber Router-IP:", nil, true)
+      cfg.routen[#cfg.routen + 1] = { netz = netz, maske = maske, via = via }
+    end
+  end
+
+  -- Firewall mit Grundschutz
+  neueSeite("Router: Firewall")
+  hinweis("Grundschutz: Aus der Basis darf alles nach draussen, von draussen kommen nur Antworten herein - und die Server, die du freigibst. Ping und das automatische Routing bleiben erlaubt. Die Regeln stehen danach in /etc/firewall.cfg.")
+  if ui.jaNein("Firewall mit Grundschutz einrichten?") then
+    local namen = {}
+    for _, s in ipairs(cfg.schnittstellen) do namen[#namen + 1] = s.modem .. "  " .. s.ip end
+    local innen = ui.auswahl("Welches Modem ist das Basis-Netz (innen)?", namen, "Enter waehlen")
+    if innen then
+      local s = cfg.schnittstellen[innen]
+      local m = ip.maskeZahl(s.maske)
+      local g = 4294967296 - m
+      local netz = ip.ipText(math.floor(ip.ipZahl(s.ip) / g) * g)
+      local bits = 32 - math.floor(math.log(g) / math.log(2) + 0.5)
+      local cidr = netz .. "/" .. bits
+      local regeln = {
+        "# vom Netz-Assistenten angelegt - Syntax siehe ipstack.lua (Firewall)",
+        "standard ein sperren",
+        "standard weiter sperren",
+        "erlauben ein von " .. cidr .. "          # Verwaltung aus der Basis",
+        "erlauben ein icmp                         # Ping",
+        "erlauben ein udp port 179                 # Routing: Hello",
+        "erlauben ein tcp port 179                 # Routing: Sitzungen",
+        "erlauben weiter von " .. cidr .. "       # Basis darf nach draussen",
+        "erlauben weiter icmp                      # Ping und Traceroute",
+      }
+      while ui.jaNein("Einen Server in der Basis von draussen erreichbar machen?") do
+        local zielIp = frageIp("  IP des Servers:", nil, true)
+        local port = tonumber(frageText("  Port (80 Web, 25 Mail, 110 Abruf):", "80", "^%d+$", "Bitte eine Zahl."))
+        regeln[#regeln + 1] = "erlauben weiter tcp nach " .. zielIp .. " port " .. port
+      end
+      local f = fs.open(ip.FIREWALL, "w")
+      f.write(table.concat(regeln, "\n") .. "\n")
+      f.close()
+    end
   end
   fertig(cfg, "router", {}, "Die Computer in jedem Netz tragen die Router-Adresse ihres Netzes als Gateway ein.")
 end

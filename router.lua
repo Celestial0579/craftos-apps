@@ -1,29 +1,63 @@
 -- router.lua - leitet IP-Pakete zwischen mehreren Netzen weiter
--- Vorher einrichten: "netzwerk einrichten router" (jedes Modem = ein Netz).
--- Beispiel: Kabelmodem fuer das Haus-Netz 10.0.0.0/24, Ender-Modem fuer das
--- "Internet" 100.64.0.0/16. Beenden mit Strg+T.
+-- Vorher einrichten: "netzassistent" (Rolle Router) oder "netzwerk einrichten router".
+-- Beispiel: Kabelmodem fuer das Basis-Netz 10.1.0.0/24, Ender-Modem fuer das
+-- Backbone 100.64.0.0/24. Beenden mit Strg+T.
+--
+-- Mit Abschnitt "bgp" in /etc/netz.cfg lernt der Router die Wege zu den
+-- anderen Basen selbst (bgp.lua). Mit /etc/firewall.cfg filtert er Pakete.
 
 local ip = require("ipstack")
 
 ip.starte(function()
   if not ip.cfg.weiterleiten then
     printError("Dieser Computer ist nicht als Router eingerichtet.")
-    print("Erst: netzwerk einrichten router")
+    print("Erst: netzassistent (Rolle Router)")
     return
   end
-  term.clear(); term.setCursorPos(1, 1)
-  print("Router laeuft (Strg+T beendet).")
-  for _, i in ipairs(ip.ifs) do
-    print("  " .. i.name .. ": " .. ip.ipText(i.ip) .. " / " .. ip.ipText(i.maske))
+  local bgp
+  if ip.cfg.bgp then
+    bgp = require("bgp")
+    bgp.starte(ip, ip.cfg.bgp)
   end
-  if ip.cfg.gateway then print("  Standard-Gateway: " .. ip.cfg.gateway) end
-  local _, y = term.getCursorPos()
-  while true do
-    local s = ip.statistik
-    term.setCursorPos(1, y + 1)
+
+  local function zeile(y, t)
+    local w = term.getSize()
+    term.setCursorPos(1, y)
     term.clearLine()
-    write("Weitergeleitet: " .. s.weitergeleitet .. "  Verworfen: " .. s.verworfen
-      .. "  Eigene: " .. s.empfangen)
+    term.write(t:sub(1, w))
+  end
+
+  while true do
+    local _, h = term.getSize()
+    term.clear()
+    local y = 1
+    zeile(y, "Router laeuft (Strg+T beendet)"); y = y + 1
+    for _, i in ipairs(ip.ifs) do
+      zeile(y, " " .. i.name .. ": " .. ip.ipText(i.ip) .. " / " .. ip.ipText(i.maske)); y = y + 1
+    end
+    local s = ip.statistik
+    zeile(y, "Weiter: " .. s.weitergeleitet .. "  Verworfen: " .. s.verworfen
+      .. "  Gesperrt: " .. s.gesperrt .. (ip.firewall and "" or "  (keine Firewall)")); y = y + 1
+    if ip.firewall and #ip.firewall.fehler > 0 then
+      zeile(y, "Firewall: Fehler in Zeile " .. table.concat(ip.firewall.fehler, ", ")); y = y + 1
+    end
+    if bgp then
+      zeile(y, "BGP AS " .. tostring(ip.cfg.bgp.as) .. " - Nachbarn:"); y = y + 1
+      for a, n in pairs(bgp.nachbarn) do
+        local wege = 0
+        for _ in pairs(n.rein) do wege = wege + 1 end
+        zeile(y, "  " .. a .. "  AS " .. tostring(n.as) .. "  " .. n.zustand .. "  " .. wege .. " Wege")
+        y = y + 1
+      end
+      zeile(y, "Wege:"); y = y + 1
+      for _, r in pairs(bgp.beste) do
+        if y >= h - 2 then break end
+        local pfad = #r.pfad > 0 and table.concat(r.pfad, " ") or "eigenes Netz"
+        zeile(y, "  " .. r.netz .. "/" .. r.maske .. (r.via and (" ueber " .. r.via) or "") .. " [" .. pfad .. "]")
+        y = y + 1
+      end
+      if bgp.protokoll[1] and y <= h then zeile(h, bgp.protokoll[1]) end
+    end
     sleep(2)
   end
 end)

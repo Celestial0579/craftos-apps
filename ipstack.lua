@@ -38,12 +38,14 @@ S.TCP_TIMEOUT  = 0.6     -- Sekunden bis zur Wiederholung
 S.TCP_VERSUCHE = 12
 S.KONFIG       = "/etc/netz.cfg"
 S.HOSTS        = "/etc/hosts"
+S.FIREWALL     = "/etc/firewall.cfg"
 
 local MAC = os.getComputerID()
 S.mac = MAC
 S.cfg = nil
 S.ifs = {}               -- Schnittstellen {name, modem, ip, maske, groesse}
-S.statistik = { gesendet = 0, empfangen = 0, weitergeleitet = 0, verworfen = 0 }
+S.dynRouten = {}         -- gelernte Routen {netz, maske, via} (von bgp.lua)
+S.statistik = { gesendet = 0, empfangen = 0, weitergeleitet = 0, verworfen = 0, gesperrt = 0 }
 
 local ALLE = 4294967295  -- 255.255.255.255
 
@@ -187,14 +189,23 @@ local function weg(ziel)
       return i, ziel, false
     end
   end
-  for _, r in ipairs(S.cfg.routen) do
+  -- feste und gelernte Routen (bgp.lua): die genaueste (laengste Maske) gewinnt
+  local besteIf, besteVia, besteMaske
+  local function pruefe(r)
     local netz, maske, via = S.ipZahl(r.netz), S.maskeZahl(r.maske), S.ipZahl(r.via)
-    if netz and maske and via and S.imNetz(ziel, netz, maske) then
+    if netz and maske and via and S.imNetz(ziel, netz, maske)
+      and (not besteMaske or maske > besteMaske) then
       for _, i in ipairs(S.ifs) do
-        if i.ip and S.imNetz(via, i.ip, i.maske) then return i, via, false end
+        if i.ip and S.imNetz(via, i.ip, i.maske) then
+          besteIf, besteVia, besteMaske = i, via, maske
+          break
+        end
       end
     end
   end
+  for _, r in ipairs(S.cfg.routen) do pruefe(r) end
+  for _, r in ipairs(S.dynRouten) do pruefe(r) end
+  if besteIf then return besteIf, besteVia, false end
   local gw = S.ipZahl(S.cfg.gateway)
   if gw then
     for _, i in ipairs(S.ifs) do
@@ -222,6 +233,7 @@ function S.sendeIp(ziel, proto, daten, opt)
   local paket = { quelle = opt.quelle or iface.ip or 0, ziel = ziel, ttl = opt.ttl or 64,
                   proto = proto, daten = daten }
   S.statistik.gesendet = S.statistik.gesendet + 1
+  if not opt.quelle then S.merkeFluss(paket) end      -- eigenes Paket: Antwort erlauben
   if bc then sendeFrame(iface, "*", "ip", paket); return true end
   local eintrag = arp[hop]
   if eintrag then sendeFrame(eintrag.iface, eintrag.mac, "ip", paket); return true end
@@ -591,13 +603,114 @@ local function verarbeite(p, iface)
   end
 end
 
+-- ================= Firewall =================
+-- /etc/firewall.cfg, eine Regel je Zeile (# = Kommentar):
+--   standard <ein|weiter> <erlauben|sperren>
+--   <erlauben|sperren> <ein|weiter> [tcp|udp|icmp] [von NETZ] [nach NETZ] [port N]
+-- ein = Pakete an diesen Computer, weiter = Pakete, die ein Router durchleitet.
+-- NETZ = 10.1.0.0/24, eine einzelne IP oder *. Die erste passende Regel gilt.
+-- Antworten auf erlaubte Verbindungen kommen immer durch (Verbindungsverfolgung),
+-- ICMP-Antworten (Ping-Antwort, Traceroute) ebenso.
+local verfolgung = {}    -- Fluss -> Zeit
+
+local function fluss(proto, q, qp, z, zp)
+  return tostring(proto) .. ":" .. tostring(q) .. ":" .. tostring(qp) .. ">" .. tostring(z) .. ":" .. tostring(zp)
+end
+
+local function netzRegel(t)
+  if not t or t == "*" then return nil end
+  local a, p = t:match("^([%d%.]+)/(%d+)$")
+  if a and S.ipZahl(a) then return { netz = S.ipZahl(a), maske = S.maskeZahl(p) } end
+  if S.ipZahl(t) then return { netz = S.ipZahl(t), maske = 4294967295 } end
+  return false
+end
+
+function S.ladeFirewall()
+  S.firewall = nil
+  if not fs.exists(S.FIREWALL) then return end
+  local fw = { standard = { ein = "erlauben", weiter = "erlauben" }, regeln = {}, fehler = {} }
+  local f = fs.open(S.FIREWALL, "r")
+  local nr = 0
+  while true do
+    local l = f.readLine()
+    if not l then break end
+    nr = nr + 1
+    local w = {}
+    for x in l:gsub("#.*$", ""):gmatch("%S+") do w[#w + 1] = x:lower() end
+    if #w > 0 then
+      if w[1] == "standard" and (w[2] == "ein" or w[2] == "weiter")
+        and (w[3] == "erlauben" or w[3] == "sperren") then
+        fw.standard[w[2]] = w[3]
+      elseif (w[1] == "erlauben" or w[1] == "sperren") and (w[2] == "ein" or w[2] == "weiter") then
+        local r, i, ok = { aktion = w[1], kette = w[2] }, 3, true
+        while i <= #w do
+          local x = w[i]
+          if x == "tcp" or x == "udp" or x == "icmp" then r.proto = x; i = i + 1
+          elseif x == "von" then r.von = netzRegel(w[i + 1]); ok = ok and r.von ~= false; i = i + 2
+          elseif x == "nach" then r.nach = netzRegel(w[i + 1]); ok = ok and r.nach ~= false; i = i + 2
+          elseif x == "port" then r.port = tonumber(w[i + 1]); ok = ok and r.port ~= nil; i = i + 2
+          else ok = false; i = i + 1 end
+        end
+        if ok then fw.regeln[#fw.regeln + 1] = r else fw.fehler[#fw.fehler + 1] = nr end
+      else
+        fw.fehler[#fw.fehler + 1] = nr
+      end
+    end
+  end
+  f.close()
+  S.firewall = fw
+end
+
+local function regelPasst(r, p, d)
+  if r.proto and r.proto ~= p.proto then return false end
+  if r.von and not S.imNetz(p.quelle, r.von.netz, r.von.maske) then return false end
+  if r.nach and not S.imNetz(p.ziel, r.nach.netz, r.nach.maske) then return false end
+  if r.port and d.zport ~= r.port then return false end
+  return true
+end
+
+local function erlaubt(p, kette)
+  local fw = S.firewall
+  if not fw then return true end
+  local d = type(p.daten) == "table" and p.daten or {}
+  local zurueck = fluss(p.proto, p.ziel, d.zport, p.quelle, d.qport)
+  if verfolgung[zurueck] then verfolgung[zurueck] = os.clock(); return true end
+  if p.proto == "icmp" and d.typ ~= "echo" then return true end
+  local aktion = fw.standard[kette]
+  for _, r in ipairs(fw.regeln) do
+    if r.kette == kette and regelPasst(r, p, d) then aktion = r.aktion; break end
+  end
+  if aktion == "erlauben" then
+    verfolgung[fluss(p.proto, p.quelle, d.qport, p.ziel, d.zport)] = os.clock()
+    return true
+  end
+  S.statistik.gesperrt = S.statistik.gesperrt + 1
+  return false
+end
+
+-- eigene ausgehende Pakete merken, damit die Antworten hereindürfen
+function S.merkeFluss(paket)
+  if not S.firewall then return end
+  local d = type(paket.daten) == "table" and paket.daten or {}
+  verfolgung[fluss(paket.proto, paket.quelle, d.qport, paket.ziel, d.zport)] = os.clock()
+end
+
+local function verfolgungPflegen()
+  local jetzt = os.clock()
+  for k, t in pairs(verfolgung) do
+    if jetzt - t > 300 then verfolgung[k] = nil end
+  end
+end
+
 local function ipEingang(p, iface)
   if type(p) ~= "table" or not p.ziel then return end
   local fuerMich = p.ziel == ALLE or istEigene(p.ziel)
   if not fuerMich and iface and p.ziel == broadcastVon(iface) then fuerMich = true end
   if fuerMich then
+    if iface and not erlaubt(p, "ein") then return end
     verarbeite(p, iface)
   elseif S.cfg.weiterleiten then
+    if not erlaubt(p, "weiter") then return end
     weiterleiten(p, iface)
   end
 end
@@ -638,6 +751,7 @@ local function netzSchleife()
         if verb[k] then entfernen(verb[k]) end
       elseif a == pflege then
         arpPflege()
+        verfolgungPflegen()
         pflege = os.startTimer(1)
       end
     elseif e == "ip_lokal" then
@@ -775,6 +889,7 @@ function S.dienst()
   if S.istDienst then return S end
   S.ladeKonfig()
   S.oeffneSchnittstellen()
+  S.ladeFirewall()
   S.istDienst = true
   _G.__ipstack = S
   return S
@@ -831,6 +946,7 @@ function S.starte(haupt)
   else
     S.ladeKonfig()
     S.oeffneSchnittstellen()
+    S.ladeFirewall()
     hauptP = { co = coroutine.create(function()
       S.dhcpWennNoetig()
       return haupt()
