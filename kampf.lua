@@ -204,6 +204,7 @@ function K.scanne(reichweite)
         name = e.name or "?", uuid = e.uuid, health = e.health,
         x = K.pos.x + math.floor(e.x + v), y = K.pos.y + math.floor(e.y + v),
         z = K.pos.z + math.floor(e.z + v),
+        rx = e.x, rz = e.z,                      -- Rohwerte (fuer die Richtungsmessung)
       }
     end
   end
@@ -552,6 +553,46 @@ function K.abladen(behalten)
 end
 
 -- ================= Einrichtung =================
+-- Blickrichtung ohne GPS: scannen, einen Schritt fahren, wieder scannen.
+-- Die Wesen ringsum (am besten der Besitzer, der still steht) scheinen sich
+-- genau gegen die Fahrtrichtung zu bewegen - daraus ergibt sich die Richtung.
+function K.richtungPerSensor()
+  local vorher = K.scanne(K.SCAN_MAX)
+  if not vorher or #vorher == 0 then return false end
+  local gefahren = false
+  for _ = 1, 4 do
+    if not turtle.detect() and turtle.forward() then gefahren = true; break end
+    turtle.turnRight()
+  end
+  if not gefahren then return false end
+  local nachher = K.scanne(K.SCAN_MAX)
+  for _ = 1, 10 do
+    if turtle.back() then break end
+    sleep(0.3)
+  end
+  if not nachher then return false end
+  local stimmen = { [0] = 0, 0, 0, 0 }
+  for _, a in ipairs(vorher) do
+    for _, b in ipairs(nachher) do
+      if a.uuid and a.uuid == b.uuid then
+        local dx = math.floor(a.rx - b.rx + 0.5)
+        local dz = math.floor(a.rz - b.rz + 0.5)
+        for f = 0, 3 do
+          if dx == DX[f] and dz == DZ[f] then stimmen[f] = stimmen[f] + 1 end
+        end
+      end
+    end
+  end
+  local beste, anzahl = nil, 0
+  for f = 0, 3 do
+    if stimmen[f] > anzahl then beste, anzahl = f, stimmen[f] end
+  end
+  if not beste then return false end
+  K.pos.f = beste
+  K.speichern()
+  return true
+end
+
 local function frageRichtung()
   print("Wohin schaut die Turtle? (F3, 'Facing')  n/o/s/w:")
   local m = { n = 3, o = 0, e = 0, s = 1, w = 2 }
@@ -561,6 +602,8 @@ local function frageRichtung()
     print("Bitte n, o, s oder w eingeben.")
   end
 end
+
+K.frageRichtung = frageRichtung
 
 -- Zuhause hier festlegen (neu = true) oder altes laden und heimfahren
 function K.start(name, neu)
@@ -594,6 +637,9 @@ function K.start(name, neu)
       if K.bestimmeRichtung() then f = K.pos.f else f = frageRichtung() end
     else
       K.pos.x, K.pos.y, K.pos.z = 0, 0, 0
+      -- ohne GPS: Richtung per Sensor messen, sonst fragen
+      print("Messe meine Blickrichtung ...")
+      if K.hat("umwelt") and K.richtungPerSensor() then f = K.pos.f else f = frageRichtung() end
     end
     K.pos.f = f
     K.home = { gps = (ort ~= nil), x = K.pos.x, y = K.pos.y, z = K.pos.z, f = f }

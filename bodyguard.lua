@@ -98,6 +98,18 @@ if not chefUuid then
 end
 K.schreibeDatei(BESITZER_DATEI, besitzer .. " " .. chefUuid)
 print("Besitzer erkannt (" .. tostring(chefUuid):sub(1, 8) .. "...).")
+
+-- Ohne GPS kennt die Turtle ihre Blickrichtung nicht - dann fuehre sie in
+-- die falsche Richtung und schluege daneben. Darum messen.
+if not ort then
+  print("Bleib kurz stehen - ich messe meine Blickrichtung ...")
+  if K.richtungPerSensor() then
+    print("Blickrichtung: " .. K.RICHTUNGSNAME[K.pos.f])
+  else
+    print("Messen ging nicht (kein Platz zum Fahren?).")
+    K.pos.f = K.frageRichtung()
+  end
+end
 local letzteListe = {}
 local letzteMeldung = 0
 local function melde(text)
