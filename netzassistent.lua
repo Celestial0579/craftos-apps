@@ -123,7 +123,7 @@ local function fertig(cfg, programm, argumente, text)
     hinweis("Autostart: " .. programm .. " " .. table.concat(argumente or {}, " ")
       .. " (in " .. AUTOSTART .. ").")
     if not programmDa(programm) then
-      hinweis("Achtung: das Programm '" .. programm .. "' ist noch nicht installiert (update bzw. install netz).")
+      hinweis("Achtung: das Programm '" .. programm .. "' ist noch nicht installiert (update).")
     end
   end
   if text then hinweis(text) end

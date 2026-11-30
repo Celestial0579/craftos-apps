@@ -5,7 +5,7 @@ für das Modpack FTB Evolution (Minecraft 1.21.1, NeoForge).
 
 ## Installieren im Spiel
 
-Empfohlen - der Updater hält den Ordner `/Apps` mit dem Repo gleich:
+Der Updater hält den Ordner `/Apps` mit dem Repo gleich:
 
 ```
 wget https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/update.lua /Apps/update.lua
@@ -18,15 +18,8 @@ Programme in `/Apps` bleiben), und trägt `/Apps` in den Suchpfad ein.
 `update test` zeigt nur an, `update auto an` gleicht bei jedem Start ab,
 `update aufraeumen` entfernt alte Kopien aus dem Hauptverzeichnis.
 
-Alternativ einzelne Pakete ins aktuelle Verzeichnis:
-
-```
-wget https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/install.lua install
-install alles
-```
-
-Oder nur ein Paket: `install holz`, `install bergbau`, `install feld`,
-`install kampf`, `install office`. Erneutes `install` holt Updates.
+`install` aus früheren Anleitungen gibt es nur noch als Übergang: es holt
+den Updater und startet ihn (Paketnamen werden ignoriert, es kommt alles).
 
 Ohne HTTP (manche Server schalten es ab): die `.lua`-Dateien einfach ins
 Fenster der Turtle bzw. des Computers ziehen.
@@ -54,7 +47,7 @@ im Hauptverzeichnis liegen.
 `kampf.lua` ist die gemeinsame Bibliothek der Melee-Programme und muss
 im selben Ordner liegen.
 
-## Internet (`install netz`)
+## Internet
 
 Ein eigenes kleines Internet aus Computern und Modems:
 
