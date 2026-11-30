@@ -1,0 +1,21 @@
+# Konfigurationen und Geheimnisse aus Spiel-/Testcomputern - nie einchecken
+/etc/
+/var/
+*.cfg
+*.key
+.smartcard
+.nfc_karte
+.env
+*.token
+secrets.*
+
+# Testlaeufe von CraftOS-PC
+/tests/.laufzeit/
+/tests/**/*.log
+
+# Editor / System
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
