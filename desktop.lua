@@ -49,7 +49,8 @@ if fs.exists(KONFIG) then
   end
 end
 
-local adMod, smbMod, scMod = nil, nil, nil
+local adMod, smbMod, scMod, proto = nil, nil, nil, nil
+local mitDiensten   -- weiter unten: Netzwerkzugriff ohne Verklemmung
 
 local function speichereKonfig()
   local f = fs.open(KONFIG, "w")
@@ -57,7 +58,7 @@ local function speichereKonfig()
   f.close()
   if adMod and smbMod and adMod.isLoggedIn() and (adMod.getGPO().roamingProfile) then
     local uid = adMod.getSession().user.uid
-    pcall(function()
+    pcall(mitDiensten, function()
       local dir = "/net/profiles/" .. uid
       if not fs.exists(dir) then fs.makeDir(dir) end
       local pf = fs.open(dir .. "/desktop.cfg", "w")
@@ -182,7 +183,9 @@ local function menueEintraege()
   end
   liste[#liste + 1] = { text = "Neu starten", aktion = function() os.reboot() end }
   liste[#liste + 1] = { text = "Herunterfahren", aktion = function() os.shutdown() end }
-  liste[#liste + 1] = { text = "Desktop beenden", aktion = function() laeuft = false end }
+  if not ld.disableShell then
+    liste[#liste + 1] = { text = "Desktop beenden", aktion = function() laeuft = false end }
+  end
   return liste
 end
 
@@ -679,6 +682,35 @@ local function starteDienst(name, fn)
   fortsetzenDienst(d, { n = 0 })
 end
 
+-- Fuehrt fn aus und pumpt dabei die Hintergrunddienste weiter. Noetig, wenn
+-- der Desktop selbst (nicht ein Fenster) aufs Netz zugreift: Der IP-Stack
+-- bekommt seine Ereignisse nur ueber die Dienste - ohne Pumpen stuende das
+-- Netz bis zum Timeout still. In Fenstern (eigene Coroutine) pumpt schon die
+-- Hauptschleife, dort wird fn direkt ausgefuehrt.
+--   sperreTerminate = true: Strg+T erreicht fn nicht (Login-Bildschirm)
+local hauptCo = coroutine.running()
+mitDiensten = function(fn, sperreTerminate)
+  if coroutine.running() ~= hauptCo then return fn() end
+  local co = coroutine.create(fn)
+  local erg = table.pack(coroutine.resume(co))
+  while erg[1] and coroutine.status(co) ~= "dead" do
+    local filter = erg[2]
+    local e = table.pack(os.pullEventRaw())
+    local typ = e[1]
+    if typ ~= "key" and typ ~= "char" and typ ~= "key_up" and typ ~= "paste"
+      and typ:sub(1, 6) ~= "mouse_" then
+      for _, d in ipairs(dienste) do fortsetzenDienst(d, e) end
+    end
+    if typ == "terminate" and sperreTerminate then
+      -- ignorieren
+    elseif filter == nil or typ == filter or typ == "terminate" then
+      erg = table.pack(coroutine.resume(co, table.unpack(e, 1, e.n)))
+    end
+  end
+  if not erg[1] then error(erg[2], 0) end
+  return table.unpack(erg, 2, erg.n)
+end
+
 local function netzStarten()
   local stackPfad = findeApp("ipstack.lua")
   if not (stackPfad and fs.exists("/etc/netz.cfg")) then return end
@@ -710,7 +742,7 @@ local function wendeGpoAn()
     shell.setPath(p)
   end
   if smbMod and gpo.roamingProfile and s and s.user then
-    pcall(function()
+    pcall(mitDiensten, function()
       local pf = "/net/profiles/" .. s.user.uid .. "/desktop.cfg"
       if fs.exists(pf) then
         local f = fs.open(pf, "r")
@@ -724,100 +756,144 @@ local function wendeGpoAn()
   end
 end
 
--- Modaler Login-/Lock-/UAC-Dialog, der Hintergrunddienste (ipstack) weiterpumpt
+-- Modaler Login-/Lock-/UAC-Dialog, der Hintergrunddienste (ipstack) weiterpumpt.
+--   nurPruefen = false: Anmeldung (laesst sich nicht abbrechen, auch nicht mit Strg+T)
+--   nurPruefen = true:  UAC - gueltig sind der angemeldete Benutzer oder ein Domain Admin
 local function adDialog(titel, nurPruefen, grund)
   if not adMod then return true end
-  local co = coroutine.create(function()
-    local fehler = nil
-    local erzwingePasswort = false
-    while true do
-      term.setBackgroundColor(colors.blue)
-      term.clear()
-      local bw = math.min(W - 4, 38)
-      local bx = math.floor((W - bw) / 2) + 1
-      local by = math.max(2, math.floor((H - 10) / 2))
-      for y = by, by + 9 do
-        term.setCursorPos(bx, y)
-        term.setBackgroundColor(y == by and colors.gray or colors.white)
-        term.setTextColor(y == by and colors.white or colors.black)
-        term.write(y == by and (" " .. titel .. string.rep(" ", bw)):sub(1, bw) or string.rep(" ", bw))
-      end
-      term.setBackgroundColor(colors.white)
+  local scAktiv = scMod and proto and scMod.verfuegbar()
+  local leserName = scAktiv and select(2, scMod.leser()) or nil
+
+  local function rahmen(fehler)
+    term.setBackgroundColor(colors.blue)
+    term.clear()
+    local bw = math.min(W - 4, 40)
+    local bx = math.floor((W - bw) / 2) + 1
+    local by = math.max(2, math.floor((H - 11) / 2))
+    for y = by, by + 10 do
+      term.setCursorPos(bx, y)
+      term.setBackgroundColor(y == by and colors.gray or colors.white)
+      term.setTextColor(y == by and colors.white or colors.black)
+      term.write(y == by and (" " .. titel .. string.rep(" ", bw)):sub(1, bw) or string.rep(" ", bw))
+    end
+    term.setBackgroundColor(colors.white)
+    term.setTextColor(colors.black)
+    if grund then
+      term.setCursorPos(bx + 2, by + 2)
+      term.write(tostring(grund):sub(1, bw - 4))
+    end
+    if fehler then
+      term.setCursorPos(bx + 2, by + 9)
+      term.setTextColor(colors.red)
+      term.write(tostring(fehler):sub(1, bw - 4))
       term.setTextColor(colors.black)
-      if grund then
-        term.setCursorPos(bx + 2, by + 2)
-        term.write(tostring(grund):sub(1, bw - 4))
-      end
-      if fehler then
-        term.setCursorPos(bx + 2, by + 8)
-        term.setTextColor(colors.red)
-        term.write(tostring(fehler):sub(1, bw - 4))
-        term.setTextColor(colors.black)
-      end
+    end
+    return bx, by, bw
+  end
 
-      local cards = (scMod and not erzwingePasswort) and scMod.findCards() or {}
-      if #cards > 0 then
-        local c = cards[1]
-        term.setCursorPos(bx + 2, by + 3)
-        term.write(("Smartcard: " .. c.card.uid .. " (#" .. c.diskId .. ")"):sub(1, bw - 4))
-        term.setCursorPos(bx + 2, by + 5)
-        term.write("PIN: ")
-        term.setBackgroundColor(colors.lightGray)
-        term.write(string.rep(" ", bw - 9))
-        term.setCursorPos(bx + 7, by + 5)
-        term.setCursorBlink(true)
-        local pin = read("*")
-        term.setCursorBlink(false)
-        if pin == "" and nurPruefen then return false end
-        if pin ~= "" then
-          local secret, uerr = scMod.unlockCard(c, pin)
-          if not secret then
-            fehler = uerr
-          else
-            local ok, lerr
-            if nurPruefen then
-              ok, lerr = adMod.verifySmartcard(c.card.uid, c.diskId, secret)
-            else
-              ok, lerr = adMod.loginSmartcard(c.card.uid, c.diskId, secret, c.side)
-            end
-            if ok then return true end
-            fehler = lerr
-          end
-        else
-          erzwingePasswort = true
-        end
+  local function hinweisZeile(bx, y, bw, text)
+    term.setCursorPos(bx + 2, y)
+    term.setBackgroundColor(colors.white)
+    term.setTextColor(colors.gray)
+    term.write(text:sub(1, bw - 4))
+    term.setTextColor(colors.black)
+  end
+
+  local function feld(bx, y, bw, label, verdeckt, vorgabe)
+    term.setBackgroundColor(colors.white)
+    term.setCursorPos(bx + 2, y)
+    term.write(label)
+    term.setBackgroundColor(colors.lightGray)
+    term.write(string.rep(" ", bw - 4 - #label))
+    term.setCursorPos(bx + 2 + #label, y)
+    term.setCursorBlink(true)
+    local wert = read(verdeckt and "*" or nil, nil, nil, vorgabe)
+    term.setCursorBlink(false)
+    term.setBackgroundColor(colors.white)
+    return wert
+  end
+
+  -- Wartet, bis eine Karte am Leser unterschrieben hat. Die Challenge wird
+  -- vor ihrem Ablauf erneuert, solange niemand eine Karte durchzieht.
+  local function warteAufKarte()
+    while true do
+      local ch = adMod.scChallenge()
+      if not ch then
+        os.sleep(5)
       else
-        term.setCursorPos(bx + 2, by + 3)
-        term.write("Benutzer: ")
-        term.setBackgroundColor(colors.lightGray)
-        term.write(string.rep(" ", bw - 14))
-        term.setCursorPos(bx + 12, by + 3)
-        term.setCursorBlink(true)
-        local defUid = nurPruefen and adMod.isLoggedIn() and adMod.getSession().user.uid or nil
-        local uid = read(nil, nil, nil, defUid)
-        term.setCursorBlink(false)
-        if nurPruefen and (uid == "" or not uid) then return false end
-
-        term.setBackgroundColor(colors.white)
-        term.setCursorPos(bx + 2, by + 5)
-        term.write("Passwort: ")
-        term.setBackgroundColor(colors.lightGray)
-        term.write(string.rep(" ", bw - 14))
-        term.setCursorPos(bx + 12, by + 5)
-        term.setCursorBlink(true)
-        local pw = read("*")
-        term.setCursorBlink(false)
-
-        local ok, lerr
-        if nurPruefen then
-          ok, lerr = adMod.verifyPassword(uid, pw)
-        else
-          ok, lerr = adMod.login(uid, pw)
-        end
-        if ok then return true end
-        fehler = lerr
-        erzwingePasswort = false
+        local sig, pub = scMod.signiere(proto.scLoginNachricht(ch.domain, ch.challenge), { timeout = 50 })
+        if sig then return { ch = ch, sig = sig, pub = pub } end
+        if pub ~= "zeit" then os.sleep(2) end
       end
+    end
+  end
+
+  local function berechtigt(user)
+    if not nurPruefen then return true end
+    local s = adMod.getSession()
+    if s and s.user and user and user.uid == s.user.uid then return true end
+    for _, g in ipairs((user and user.groups) or {}) do
+      if g == "Domain Admins" then return true end
+    end
+    return false
+  end
+
+  local s = adMod.getSession()
+  local defUid = nurPruefen and s and s.user and s.user.uid or nil
+  local fehler = nil
+
+  -- Ein Versuch. Rueckgabe: true = ok, false = abgebrochen, nil = nochmal
+  local function versuch()
+    local bx, by, bw = rahmen(fehler)
+    if scAktiv then hinweisZeile(bx, by + 7, bw, "oder Smartcard an den Leser halten") end
+    if nurPruefen then hinweisZeile(bx, by + 8, bw, "Leerer Benutzer = Abbrechen") end
+
+    local uid, pw, karte
+    local function eingabe()
+      uid = feld(bx, by + 3, bw, "Benutzer: ", false, defUid)
+      if nurPruefen and (uid == nil or uid == "") then return end
+      pw = feld(bx, by + 5, bw, "Passwort: ", true)
+    end
+    if scAktiv then
+      parallel.waitForAny(eingabe, function() karte = warteAufKarte() end)
+      scMod.abbrechen()
+    else
+      eingabe()
+    end
+
+    if karte then
+      bx, by, bw = rahmen(nil)
+      term.setCursorPos(bx + 2, by + 3)
+      term.write(("Smartcard " .. karte.pub:sub(1, 12)):sub(1, bw - 4))
+      local pin = feld(bx, by + 5, bw, "PIN: ", true)
+      if pin == "" then fehler = nil; return nil end
+      local ok, res
+      if nurPruefen then
+        ok, res = adMod.scPruefen(karte.ch, karte.sig, karte.pub, pin)
+      else
+        ok, res = adMod.scVerify(karte.ch, karte.sig, karte.pub, pin, leserName)
+      end
+      if ok and berechtigt(nurPruefen and res or nil) then return true end
+      fehler = ok and "Keine Berechtigung" or res
+      return nil
+    end
+    if nurPruefen and (uid == nil or uid == "") then return false end
+    if not uid or uid == "" then return nil end
+    local ok, res
+    if nurPruefen then
+      ok, res = adMod.verifyPassword(uid, pw)
+    else
+      ok, res = adMod.login(uid, pw)
+    end
+    if ok and berechtigt(nurPruefen and res or nil) then return true end
+    fehler = ok and "Keine Berechtigung" or res
+    return nil
+  end
+
+  local co = coroutine.create(function()
+    while true do
+      local r = versuch()
+      if r ~= nil then return r end
     end
   end)
 
@@ -832,20 +908,40 @@ local function adDialog(titel, nurPruefen, grund)
         fortsetzenDienst(d, e)
       end
     end
-    if not filter or typ == filter or typ == "terminate" then
+    -- Strg+T darf die Anmeldung nicht beenden (sonst Desktop ohne Login)
+    if typ == "terminate" and not nurPruefen then
+      -- ignorieren
+    elseif not filter or typ == filter or typ == "terminate" then
       okC, filter = coroutine.resume(co, table.unpack(e, 1, e.n))
     end
   end
   term.redirect(vorher)
+  term.setCursorBlink(false)
   neuZeichnen = true
+  if scAktiv then scMod.abbrechen() end
   return okC and filter == true
+end
+
+-- Anmeldung erzwingen: wiederholen, bis jemand angemeldet ist
+local function anmeldungErzwingen(titel, grund)
+  repeat
+    adDialog(titel, false, grund)
+  until adMod.isLoggedIn()
+end
+
+-- Abmelden: SMB-Locks freigeben, Token am DC widerrufen
+local function abmelden()
+  pcall(mitDiensten, function()
+    if smbMod then pcall(smbMod.releaseAllLocks) end
+    adMod.logout()
+  end, true)
+  _G.__ad_session = nil
 end
 
 adSperren = function()
   if not adMod then return end
-  if smbMod then pcall(smbMod.releaseAllLocks) end
-  adMod.logout()
-  adDialog("Desktop gesperrt", false, "Bitte neu anmelden")
+  abmelden()
+  anmeldungErzwingen("Desktop gesperrt", "Bitte neu anmelden")
   wendeGpoAn()
   neuZeichnen = true
 end
@@ -855,28 +951,26 @@ _G.__ad_sudo = function(grund)
   return adDialog("UAC / Berechtigung", true, grund or "Aktion bestaetigen")
 end
 
+-- Module per require laden: dofile hat keine package/require-Umgebung,
+-- die Module brauchen aber beides.
+local function ladeModul(name)
+  if not findeApp(name .. ".lua") then return nil end
+  local ok, m = pcall(require, name)
+  if ok and type(m) == "table" then return m end
+  netzFehler = name .. ": " .. tostring(m)
+  neuZeichnen = true
+end
+
 local function enterpriseStarten()
   if not netz then return end
-  local adPfad = findeApp("ad_client.lua")
-  if not adPfad or not fs.exists("/etc/ad.cfg") then return end
-  local okA, adM = pcall(dofile, adPfad)
-  if not okA or type(adM) ~= "table" then return end
-  adMod = adM
+  if not fs.exists("/etc/ad.cfg") then return end
+  adMod = ladeModul("ad_client")
+  if not adMod then return end
+  proto = ladeModul("ent_proto")
+  scMod = ladeModul("smartcard")
 
-  local scPfad = findeApp("smartcard.lua")
-  if scPfad then
-    local okS, scM = pcall(dofile, scPfad)
-    if okS and type(scM) == "table" then scMod = scM end
-  end
-
-  local smbPfad = findeApp("smb_client.lua")
-  if smbPfad then
-    local okM, smbM = pcall(dofile, smbPfad)
-    if okM and type(smbM) == "table" then
-      smbMod = smbM
-      starteDienst("smb", smbMod.daemon)
-    end
-  end
+  smbMod = ladeModul("smb_client")
+  if smbMod then starteDienst("smb", smbMod.daemon) end
 
   -- Auf DHCP warten (max 3s), falls noch keine IP vorhanden
   if netz.cfg and netz.cfg.dhcp and not netz.meineIp() then
@@ -888,7 +982,7 @@ local function enterpriseStarten()
     end
   end
 
-  adDialog("Enterprise Login", false, "Anmeldung an " .. adMod.ladeCfg().domain)
+  anmeldungErzwingen("Enterprise Login", "Anmeldung an " .. adMod.ladeCfg().domain)
   wendeGpoAn()
 end
 
@@ -1055,10 +1149,12 @@ local function menueTaste(k)
 end
 
 -- ================= Hauptschleife =================
-local uhrTimer = os.startTimer(1)
+local uhrTimer
 local alt = { gedrueckt = false, allein = false }
 
 local function hauptschleife()
+  -- erst hier starten: der Login-Dialog davor verbraucht sonst den Timer
+  uhrTimer = os.startTimer(1)
   zeichneAlles()
   while laeuft do
     local e = table.pack(os.pullEventRaw())
@@ -1102,16 +1198,21 @@ local function hauptschleife()
         local f = fokus()
         if f then fortsetzen(f, e) end
       end
-    elseif typ == "disk_eject" then
+    elseif typ == "nfc_data" or typ == "peripheral_detach" then
       anAlle(e)
-      if adMod and adMod.isLoggedIn() then
-        local s = adMod.getSession()
-        if s and s.authMode == "smartcard" and e[2] == s.diskSide then
+      -- Smartcard-Sitzung: eigene Karte erneut durchziehen oder Leser
+      -- entfernen = sofort sperren
+      local s = adMod and adMod.getSession()
+      if s and s.authMode == "smartcard" and e[2] == s.reader and scMod then
+        local _, _, pub = scMod.leseEreignis(e, s.reader)
+        if typ == "peripheral_detach" or (pub and pub == s.cardPub) then
           adSperren()
         end
       end
     elseif typ == "timer" and e[2] == uhrTimer then
       uhrTimer = os.startTimer(1)
+      -- Token abgelaufen: Desktop sperren statt ohne Sitzung weiterzulaufen
+      if adMod and not adMod.isLoggedIn() then adSperren() end
       if not menueOffen then
         zeichneTaskleiste()
         local f = fokus()
@@ -1148,6 +1249,7 @@ end
 netzStarten()
 enterpriseStarten()
 local ok, fehler = pcall(hauptschleife)
+if adMod then abmelden() end
 if netz then netz.dienstStoppen() end
 term.redirect(native)
 native.setBackgroundColor(colors.black)
