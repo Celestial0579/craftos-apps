@@ -71,7 +71,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | IPv4 | Adresse, Maske, Gateway, statische Routen, TTL, Weiterleiten |
 | ICMP | Ping, Traceroute, „unerreichbar“ |
 | UDP / TCP | Ports; TCP mit Handshake, Sequenznummern, ACK, Wiederholung, FIN/RST |
-| DHCP / DNS | Adressvergabe, Namensauflösung, Server tragen sich selbst ein |
+| DHCP / DNS | Adressvergabe, Namensauflösung (A, CNAME, MX, SRV, TXT) |
 | CTTP (TCP 80) | Web: Seitenformat ccml mit Links, Farben, Formularen, Server-Skripten |
 | SMTP (25) / POP3 (110) | Mail, auch zwischen verschiedenen Domains |
 
@@ -81,7 +81,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `netzwerk.lua` | Einrichten, Status, Ping, Trace, DNS | `netzwerk einrichten [router]`, `netzwerk ping <ziel>` |
 | `router.lua` | Pakete zwischen Netzen weiterleiten | `router` |
 | `dhcpserver.lua` | Adressen vergeben | `dhcpserver <von> <bis> [gateway] [dns]` |
-| `dnsserver.lua` | Namen auflösen | `dnsserver [weiter-dns]` |
+| `dnsserver.lua` | Namen auflösen (A, CNAME, MX, SRV, TXT) | `dnsserver [weiter-dns]` |
 | `webserver.lua` | Webseiten aus `/www` | `webserver <name>` |
 | `browser.lua` | Webbrowser | `browser [adresse]` |
 | `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
@@ -130,6 +130,145 @@ Gemeinsam haben die Turtle-Programme:
 
 Die Details stehen jeweils oben in der Datei.
 
+## Enterprise-Infrastruktur
+
+Ein optionaler Aufsatz auf dem Netzwerk-Stack: Active Directory, Netzlaufwerke,
+Smartcard-2FA und ein KI-Gateway. Alles wird über den Updater als getrennte
+Pakete installiert (Server-Code braucht nur der Server, Clients nur den Client).
+
+### Übersicht
+
+```
+  Desktop-Client            AD Domain Controller       SMB-Fileserver
+  ┌────────────────┐        ┌──────────────────┐       ┌──────────────┐
+  │ Login-Screen   │        │ LDAP-Verzeichnis │       │ Disk Drives  │
+  │ /net VFS-Overlay│──TCP──▶│ Challenge-Response│       │ ACLs, Locks  │
+  │ Smartcard-2FA  │  389   │ SSO-Tokens, GPOs │       │ Base64-Chunks│
+  │ GPO-Engine     │        └──────────────────┘       └──────────────┘
+  │ AI-Chat        │               ▲                          ▲
+  └───────┬────────┘               │ token_introspect         │ TCP 445
+          │                        │                          │
+          └────────────────────────┴──────────────────────────┘
+                                   │
+                           ┌───────┴──────┐
+                           │ AI-Gateway   │
+                           │ OpenAI Proxy │
+                           │ Rate-Limit   │
+                           └──────────────┘
+                              TCP 8080
+```
+
+### Module
+
+| Programm | Aufgabe | Aufruf |
+|---|---|---|
+| `ad_dc.lua` | Domain Controller (LDAP, SSO, GPOs) | `ad_dc [port]` |
+| `ad_admin.lua` | Benutzer, Service-Accounts, Smartcards, GPOs verwalten | `ad_admin users`, `ad_admin add <uid> <pass>` |
+| `ad_client.lua` | Client-Bibliothek (Login, Token, GPOs) | `require("ad_client")` |
+| `smb_server.lua` | Zentraler Fileserver mit Disk Drives | `smb_server [port]` |
+| `smb_client.lua` | Transparentes `/net`-VFS-Overlay + Daemon | `require("smb_client")` |
+| `smartcard.lua` | Hardware-Smartcard-2FA via Floppy Disk | `require("smartcard")` |
+| `smartcard_admin.lua` | Smartcards ausstellen und widerrufen | `smartcard_admin issue <uid>` |
+| `ai_gateway.lua` | OpenAI Responses API Proxy | `ai_gateway [port]` |
+| `ai_client.lua` | AI-Client-Bibliothek (Chat, Tool-Calling) | `require("ai_client")` |
+| `ai_chat.lua` | Chat-App und Log-Analyse | `ai_chat` |
+| `ent_krypto.lua` | SHA-256, HMAC, KDF, Base64 (rein Lua) | `require("ent_krypto")` |
+| `ent_proto.lua` | NDJSON-Framing, SRV-Discovery | `require("ent_proto")` |
+
+### Schnellstart
+
+**1. Domain Controller einrichten** (ein dedizierter Computer):
+
+```
+update installiere ad-dc dnsserver dhcpserver
+netzwerk einrichten
+ad_dc
+```
+
+Beim ersten Start zeigt er das initiale Admin-Passwort. DNS-Einträge
+(`dc.ad.local`, `_ldap._tcp.ad.local`) werden automatisch registriert.
+
+**2. SMB-Fileserver** (Computer mit angeschlossenem Disk Drive):
+
+```
+update installiere smb-server
+smb_server
+```
+
+Erstellt automatisch Freigaben (`public`, `profiles`, `apps`) auf dem
+erkannten Disk Drive und registriert sich im DNS.
+
+**3. Desktop-Client mit AD-Login:**
+
+```
+update installiere desktop smb-client smartcard ad-admin ai-client
+```
+
+In `/etc/ad.cfg` eintragen (oder über `netzassistent`):
+
+```lua
+{ domain = "ad.local", dcHost = "dc.ad.local", dcPort = 389 }
+```
+
+Beim nächsten Start von `desktop` erscheint ein Login-Screen.
+Nach der Anmeldung:
+- `/net` ist im Dateimanager sichtbar (Netzlaufwerke)
+- GPOs (Netzlaufwerke, PATH, Lockdown) werden angewendet
+- Smartcard einstecken → PIN statt Passwort; rausziehen → Auto-Lock
+
+**4. AI-Gateway** (Computer mit HTTP-Zugang):
+
+In `/etc/ai_gateway.cfg` den `apiKey` eintragen, dann:
+
+```
+update installiere ai-gateway
+ai_gateway
+```
+
+Auf Clients: `ai_chat` im Desktop starten.
+
+**5. Turtle mit Service-Account:**
+
+Auf dem Admin-PC: `ad_admin service turtle1 /disk/turtle1.key`
+
+Die Key-Datei auf die Turtle kopieren (als `/etc/ad_machine.key`).
+Die Turtle meldet sich dann automatisch ohne Passwort am AD an und kann
+`ai_client` oder `/net` nutzen.
+
+### DNS-Records
+
+Der DNS-Server unterstützt typisierte Records (`A`, `CNAME`, `MX`, `SRV`,
+`TXT`). Server tragen sich automatisch ein; feste Einträge stehen in
+`/etc/dns_fest`:
+
+```
+dc.ad.local A 10.1.0.10
+www.ad.local CNAME web.ad.local
+firestrike.mc MX 10 mail.firestrike.mc
+_ldap._tcp.ad.local SRV 10 10 389 dc.ad.local
+```
+
+Damit kann z. B. `firestrike.mc` gleichzeitig Webserver (A-Record) und
+Mailserver (MX → `mail.firestrike.mc`) sein.
+
+### Smartcard-2FA
+
+Eine Floppy Disk wird zur Hardware-Smartcard:
+
+```
+smartcard_admin issue alice         # fragt nach PIN, schreibt .smartcard auf die Diskette
+```
+
+Das Zertifikat ist kryptografisch an die unveränderliche `disk.getID()`
+gebunden. Kopieren auf eine andere Diskette scheitert. Am Desktop:
+Smartcard einstecken → PIN eingeben statt Passwort. Karte ziehen →
+sofortiger Auto-Lock, Token wird widerrufen, SMB-Locks freigegeben.
+
+### Protokoll-Spezifikation
+
+Alle Details zu den Paketformaten, Challenge-Response, ACLs und
+Schnittstellen stehen in [PROTOCOL.md](PROTOCOL.md).
+
 ## Hinweis
 
-Nicht in jeder Situation im Spiel getestet - zuerst in einer Testwelt ausprobieren.
+Nicht in jeder Situation im Spiel getestet – zuerst in einer Testwelt ausprobieren.
