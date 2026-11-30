@@ -162,8 +162,13 @@ local arp = {}           -- ip -> {mac, iface, zeit}
 local wartend = {}       -- ip -> {pakete = {...}, iface, seit, letzteFrage}
 S.arp = arp
 
+-- vonIp = Adresse der sendenden Schnittstelle. Damit nimmt der Empfaenger
+-- einen Frame nur auf der Schnittstelle im selben Netz an: Alle Ender-Modems
+-- hoeren sich gegenseitig, ein Router mit zwei Ender-Modems bekaeme sonst
+-- jeden Frame doppelt (und jeder Hop verdoppelt erneut).
 local function sendeFrame(iface, an, typ, daten)
-  iface.modem.transmit(S.KANAL, S.KANAL, { cceth = 1, von = MAC, an = an, typ = typ, daten = daten })
+  iface.modem.transmit(S.KANAL, S.KANAL,
+    { cceth = 1, von = MAC, an = an, typ = typ, daten = daten, vonIp = iface.ip })
 end
 
 local function arpFrage(iface, ip)
@@ -720,6 +725,11 @@ local function frameEingang(seite, kanal, msg)
   if msg.von == MAC or (msg.an ~= "*" and msg.an ~= MAC) then return end
   local iface = ifaceVon(seite)
   if not iface then return end
+  -- Frame aus einem anderen Netz (gleiches Funknetz, andere Schnittstelle)?
+  if iface.ip and type(msg.vonIp) == "number" and msg.vonIp ~= 0
+    and not S.imNetz(msg.vonIp, iface.ip, iface.maske) then
+    return
+  end
   local d = msg.daten
   if msg.typ == "arp" and type(d) == "table" then
     lerne(d.absIp, msg.von, iface)
