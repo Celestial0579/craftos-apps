@@ -28,6 +28,15 @@ SZENARIEN = {
     "syntax": [
         (0, "szenarien/syntax.lua"),
     ],
+    "backbone": [
+        (0, "szenarien/backbone/dienste.lua"),
+        (1, "szenarien/backbone/web.lua"),
+        (2, "szenarien/backbone/basis0.lua"),
+        (3, "szenarien/backbone/core1.lua"),
+        (4, "szenarien/backbone/core2.lua"),
+        (5, "szenarien/backbone/basis1.lua"),
+        (6, "szenarien/backbone/client.lua"),
+    ],
     "enterprise": [
         (0, "szenarien/server/dns.lua"),
         (1, "szenarien/server/dc.lua"),

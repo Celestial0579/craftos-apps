@@ -47,6 +47,14 @@ function T.netz(ip, dns)
   f.close()
 end
 
+-- Router-Konfiguration: schnittstellen = { { modem, ip, maske }, ... }
+function T.router(schnittstellen, as, extra)
+  local cfg = { schnittstellen = schnittstellen, routen = {}, weiterleiten = true,
+                bgp = as and { as = as, auto = true } or nil }
+  for k, v in pairs(extra or {}) do cfg[k] = v end
+  T.datei("/etc/netz.cfg", cfg)
+end
+
 function T.datei(pfad, tabelle)
   local dir = fs.getDir(pfad)
   if dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
