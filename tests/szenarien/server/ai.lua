@@ -1,0 +1,6 @@
+-- AI-Gateway 10.0.0.12 OHNE API-Key (prueft nur den Auth-Pfad)
+local T = require("t")
+periphemu.create("top", "modem")
+T.netz("10.0.0.12")
+T.datei("/etc/ai_gateway.cfg", { serviceSecret = "test-secret", apiKey = "" })
+shell.run("/Apps/ai_gateway.lua")

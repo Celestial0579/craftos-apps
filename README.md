@@ -133,7 +133,7 @@ Die Details stehen jeweils oben in der Datei.
 ## Enterprise-Infrastruktur
 
 Ein optionaler Aufsatz auf dem Netzwerk-Stack: Active Directory, Netzlaufwerke,
-Smartcard-2FA und ein KI-Gateway. Alles wird über den Updater als getrennte
+Smartcard-Login (NFC) und ein KI-Gateway. Alles wird über den Updater als getrennte
 Pakete installiert (Server-Code braucht nur der Server, Clients nur den Client).
 
 ### Übersicht
@@ -143,7 +143,7 @@ Pakete installiert (Server-Code braucht nur der Server, Clients nur den Client).
   ┌────────────────┐        ┌──────────────────┐       ┌──────────────┐
   │ Login-Screen   │        │ LDAP-Verzeichnis │       │ Disk Drives  │
   │ /net VFS-Overlay│──TCP──▶│ Challenge-Response│       │ ACLs, Locks  │
-  │ Smartcard-2FA  │  389   │ SSO-Tokens, GPOs │       │ Base64-Chunks│
+  │ Smartcard (NFC)│  389   │ SSO-Tokens, GPOs │       │ Base64-Chunks│
   │ GPO-Engine     │        └──────────────────┘       └──────────────┘
   │ AI-Chat        │               ▲                          ▲
   └───────┬────────┘               │ token_introspect         │ TCP 445
@@ -167,7 +167,7 @@ Pakete installiert (Server-Code braucht nur der Server, Clients nur den Client).
 | `ad_client.lua` | Client-Bibliothek (Login, Token, GPOs) | `require("ad_client")` |
 | `smb_server.lua` | Zentraler Fileserver mit Disk Drives | `smb_server [port]` |
 | `smb_client.lua` | Transparentes `/net`-VFS-Overlay + Daemon | `require("smb_client")` |
-| `smartcard.lua` | Hardware-Smartcard-2FA via Floppy Disk | `require("smartcard")` |
+| `smartcard.lua` | Smartcard-Login mit NFC-Karten (Classic Peripherals) | `require("smartcard")` |
 | `smartcard_admin.lua` | Smartcards ausstellen und widerrufen | `smartcard_admin issue <uid>` |
 | `ai_gateway.lua` | OpenAI Responses API Proxy | `ai_gateway [port]` |
 | `ai_client.lua` | AI-Client-Bibliothek (Chat, Tool-Calling) | `require("ai_client")` |
@@ -214,7 +214,7 @@ Beim nächsten Start von `desktop` erscheint ein Login-Screen.
 Nach der Anmeldung:
 - `/net` ist im Dateimanager sichtbar (Netzlaufwerke)
 - GPOs (Netzlaufwerke, PATH, Lockdown) werden angewendet
-- Smartcard einstecken → PIN statt Passwort; rausziehen → Auto-Lock
+- NFC-Karte an den Leser halten → PIN statt Passwort; erneut durchziehen → Auto-Lock
 
 **4. AI-Gateway** (Computer mit HTTP-Zugang):
 
@@ -251,24 +251,67 @@ _ldap._tcp.ad.local SRV 10 10 389 dc.ad.local
 Damit kann z. B. `firestrike.mc` gleichzeitig Webserver (A-Record) und
 Mailserver (MX → `mail.firestrike.mc`) sein.
 
-### Smartcard-2FA
+### Smartcard (NFC-Karten)
 
-Eine Floppy Disk wird zur Hardware-Smartcard:
+Smartcards sind **NFC-Karten** aus der Mod *Classic Peripherals* (in FTB
+Evolution enthalten). Jede Karte hat einen eigenen Schlüssel, den der
+Minecraft-Server verwahrt – Programme sehen nur Unterschriften. Eine Karte
+lässt sich deshalb nicht per Software kopieren oder fälschen.
+
+Benötigte Blöcke:
+
+| Wo | Block |
+|---|---|
+| Domain Controller | Cryptographic Accelerator (prüft Unterschriften) |
+| Ausstellungs-PC | NFC Reader + Cryptographic Accelerator |
+| Desktop-Clients | NFC Reader |
+
+Ausstellen (als Admin, an einem Ort, an dem niemand zusieht):
 
 ```
-smartcard_admin issue alice         # fragt nach PIN, schreibt .smartcard auf die Diskette
+smartcard_admin issue alice     # PIN festlegen, neue Karte zweimal an den Leser halten
+smartcard_admin info            # Karte prüfen
+smartcard_admin unlock alice    # nach zu vielen falschen PINs entsperren
+smartcard_admin revoke alice    # Karte sperren (z. B. verloren)
 ```
 
-Das Zertifikat ist kryptografisch an die unveränderliche `disk.getID()`
-gebunden. Kopieren auf eine andere Diskette scheitert. Am Desktop:
-Smartcard einstecken → PIN eingeben statt Passwort. Karte ziehen →
-sofortiger Auto-Lock, Token wird widerrufen, SMB-Locks freigegeben.
+Am Desktop: Karte an den Leser halten → PIN eingeben. Die PIN prüft der
+Domain Controller; nach 5 falschen Versuchen ist die Karte gesperrt.
+Eigene Karte erneut durchziehen oder Leser abbauen → sofortiger Auto-Lock,
+Token wird widerrufen, SMB-Locks werden freigegeben.
+
+Grenzen: Spieler im Kreativmodus bzw. Operatoren können Items klonen, und
+ein manipulierter PC kann ein einzelnes Durchziehen für eine Anmeldung
+missbrauchen. Details in [PROTOCOL.md](PROTOCOL.md#53-schutzmodell).
+
+Ältere Floppy-Smartcards werden nicht mehr unterstützt und beim Start des
+Domain Controllers entfernt – bitte neu als NFC-Karte ausstellen.
 
 ### Protokoll-Spezifikation
 
 Alle Details zu den Paketformaten, Challenge-Response, ACLs und
 Schnittstellen stehen in [PROTOCOL.md](PROTOCOL.md).
 
+## Tests
+
+Die Integrationstests starten mehrere Computer in
+[CraftOS-PC](https://www.craftos-pc.cc/) (DNS, Domain Controller, SMB,
+AI-Gateway, Clients) und prüfen Login, Smartcard, Netzlaufwerke und Desktop.
+NFC Reader und Cryptographic Accelerator gibt es in CraftOS-PC nicht – die
+Tests nutzen Attrappen (`tests/lib/mock_cp.lua`). Das echte Verhalten der
+Mod muss einmal im Spiel geprüft werden.
+
+```
+python tests/run.py --craftos "C:\Pfad\zu\CraftOS-PC_console.exe"
+python tests/run.py enterprise          # einzelnes Szenario (syntax, enterprise, desktop)
+```
+
+Die Tests laufen auch automatisch bei jedem Push (GitHub Actions).
+
 ## Hinweis
 
 Nicht in jeder Situation im Spiel getestet – zuerst in einer Testwelt ausprobieren.
+
+## Lizenz
+
+[MIT](LICENSE) – jeder darf den Code verwenden, ändern und weitergeben.

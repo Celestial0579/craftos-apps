@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Integrationstests in CraftOS-PC (mehrere Computer, ein Netzwerk).
+
+Aufruf:
+    python tests/run.py [szenario ...] [--craftos PFAD] [--timeout SEK] [--keep]
+
+Jedes Szenario startet mehrere CraftOS-PC-Computer in einem frischen
+Datenordner. Computer 0 startet die anderen per periphemu. Der Test-Client
+schreibt /result.txt (Zeilen "OK"/"FAIL", am Ende "DONE").
+
+Ohne --craftos wird $CRAFTOS_PC oder "craftos" im PATH benutzt.
+Es werden nur Testpasswoerter verwendet, keine echten Schluessel.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TESTS = REPO / "tests"
+
+# Szenario -> Liste von (Computer-ID, Rollen-Skript). Der letzte ist der Test-Client.
+SZENARIEN = {
+    "syntax": [
+        (0, "szenarien/syntax.lua"),
+    ],
+    "enterprise": [
+        (0, "szenarien/server/dns.lua"),
+        (1, "szenarien/server/dc.lua"),
+        (2, "szenarien/server/smb.lua"),
+        (3, "szenarien/server/ai.lua"),
+        (4, "szenarien/enterprise_client.lua"),
+    ],
+    "desktop": [
+        (0, "szenarien/server/dns.lua"),
+        (1, "szenarien/server/dc.lua"),
+        (2, "szenarien/server/smb.lua"),
+        (3, "szenarien/desktop_client.lua"),
+    ],
+}
+
+PACKAGE_PATH = ("?;?.lua;?/init.lua;/rom/modules/main/?;/rom/modules/main/?.lua;"
+                "/rom/modules/main/?/init.lua;/Apps/?.lua;/test/?.lua")
+
+
+def startup_lua(eigene_id, andere):
+    zeilen = [
+        'settings.set("shell.package_path", "%s")' % PACKAGE_PATH,
+        'settings.set("motd.enable", false)',
+    ]
+    for cid in andere:
+        zeilen.append('periphemu.create(%d, "computer")' % cid)
+    zeilen.append('shell.run("/test/rolle.lua")')
+    return "\n".join(zeilen) + "\n"
+
+
+def bereite_vor(daten, rechner):
+    ids = [cid for cid, _ in rechner]
+    for cid, rolle in rechner:
+        ziel = daten / "computer" / str(cid)
+        (ziel / "Apps").mkdir(parents=True)
+        (ziel / "test").mkdir()
+        for lua in REPO.glob("*.lua"):
+            shutil.copy(lua, ziel / "Apps" / lua.name)
+        for lua in (TESTS / "lib").glob("*.lua"):
+            shutil.copy(lua, ziel / "test" / lua.name)
+        shutil.copy(TESTS / rolle, ziel / "test" / "rolle.lua")
+        andere = [i for i in ids if i != cid] if cid == 0 else []
+        (ziel / "startup.lua").write_text(startup_lua(cid, andere), encoding="utf-8")
+
+
+def finde_craftos(wunsch):
+    for kandidat in (wunsch, os.environ.get("CRAFTOS_PC"), shutil.which("craftos")):
+        if kandidat and Path(kandidat).exists():
+            return kandidat
+    sys.exit("CraftOS-PC nicht gefunden (--craftos oder CRAFTOS_PC setzen)")
+
+
+def lauf(name, craftos, timeout, behalten):
+    rechner = SZENARIEN[name]
+    client_id = rechner[-1][0]
+    daten = Path(tempfile.mkdtemp(prefix="cc-test-%s-" % name))
+    bereite_vor(daten, rechner)
+    ergebnis = daten / "computer" / str(client_id) / "result.txt"
+    log = open(daten / "craftos.log", "wb")
+    proc = subprocess.Popen([craftos, "--headless", "-d", str(daten), "-i", "0"],
+                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    ende = time.time() + timeout
+    text = ""
+    try:
+        while time.time() < ende:
+            if ergebnis.exists():
+                text = ergebnis.read_text(encoding="utf-8", errors="replace")
+                if any(z.startswith("DONE") for z in text.splitlines()):
+                    break
+            if proc.poll() is not None:
+                break
+            time.sleep(1)
+    finally:
+        proc.kill()
+        proc.wait()
+        log.close()
+
+    zeilen = text.splitlines()
+    fehler = [z for z in zeilen if z.startswith("FAIL")]
+    fertig = any(z.startswith("DONE") for z in zeilen)
+    print("=== %s ===" % name)
+    for z in zeilen:
+        print("  " + z)
+    if not fertig:
+        print("  FAIL Zeitueberschreitung oder Absturz (kein DONE nach %ds)" % timeout)
+        print("  Daten: %s" % daten)
+    ok = fertig and not fehler and any(z.startswith("OK") for z in zeilen)
+    if ok and not behalten:
+        shutil.rmtree(daten, ignore_errors=True)
+    elif behalten or not ok:
+        print("  Daten behalten: %s" % daten)
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("szenarien", nargs="*", default=list(SZENARIEN))
+    ap.add_argument("--craftos")
+    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--keep", action="store_true")
+    a = ap.parse_args()
+    craftos = finde_craftos(a.craftos)
+    unbekannt = [s for s in a.szenarien if s not in SZENARIEN]
+    if unbekannt:
+        sys.exit("Unbekannte Szenarien: %s" % ", ".join(unbekannt))
+    alle_ok = True
+    for s in a.szenarien:
+        alle_ok = lauf(s, craftos, a.timeout, a.keep) and alle_ok
+    print("ALLE TESTS OK" if alle_ok else "TESTS FEHLGESCHLAGEN")
+    sys.exit(0 if alle_ok else 1)
+
+
+if __name__ == "__main__":
+    main()

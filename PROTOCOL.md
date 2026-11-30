@@ -68,9 +68,9 @@ Reine Lua-Implementierung (kompatibel mit CraftOS `bit32`) ohne externe Abhängi
 - `sha256(data, yieldEvery)` → 64-Zeichen-Hex-Digest
 - `hmacSha256(key, msg)` → 64-Zeichen-Hex-MAC
 - `kdf(secret, salt, iterations)` → gestreckter 64-Zeichen-Hex-Schlüssel (Standard: `200` Iterationen mit Yield alle `16` Runden)
-- `randomHex(bytes)` → Entropie aus `os.epoch("utc")`, `os.clock()`, `math.random()`, `os.getComputerID()` durch `sha256` gemischt
+- `randomHex(bytes)` → sicherer Zufall des Cryptographic Accelerators, falls angeschlossen; sonst ein verketteter Pool aus `os.epoch("utc")`, `os.clock()`, `math.random()`, `os.getComputerID()` (durch `sha256` gemischt, **nicht kryptografisch sicher** – Server mit Accelerator ausstatten)
 - `constEq(a, b)` → Konstantzeit-Vergleich für Hashes/MACs/Tokens
-- `xorCrypt(data, keyHex)` → Stream-Verschlüsselung (Keystream aus `sha256(keyHex .. ":" .. blockIdx)`) für das lokale Smartcard-Secret
+- `xorCrypt(data, keyHex)` → Stream-Verschlüsselung (Keystream aus `sha256(keyHex .. ":" .. blockIdx)`)
 
 ---
 
@@ -79,7 +79,7 @@ Reine Lua-Implementierung (kompatibel mit CraftOS `bit32`) ohne externe Abhängi
 ### 3.1 Verzeichnisstruktur (`/var/ad/db.dat`)
 Persistiert auf dem DC:
 - **Users** (`OU=Users,DC=ad,DC=local`):
-  `{ uid, dn, displayName, salt, passHash, iter, groups = { "Domain Users", ... }, disabled = false, smartcard = { diskId, cardPubHash, enabled } | nil }`
+  `{ uid, dn, displayName, salt, passHash, iter, groups = { "Domain Users", ... }, disabled = false, smartcard = { pub, pinVerifier, enabled, fails } | nil }`
 - **Computers** (`OU=Computers,DC=ad,DC=local`):
   `{ cn, dn, computerId, ip, groups = {}, gpoOverride = {} }`
 - **Groups** (`OU=Groups,DC=ad,DC=local`):
@@ -104,30 +104,41 @@ Persistiert auf dem DC:
 ### 3.2 DC-Protokoll (TCP Port `389`)
 
 #### A. Challenge-Response-Authentifizierung
-1. **`auth_challenge`** (Client → DC):
+1. **`auth_challenge`** (Client → DC, Passwort/Service):
    `{ id, op = "auth_challenge", uid = "alice", computerId = 5 }`
    Antwort (DC → Client):
    `{ id, ok = true, challenge = "<32hex>", salt = "<16hex>", iter = 200, smartcardAllowed = true }`
-   *(DC speichert `challenge` mit 30 s TTL und Einmalverwendung.)*
-2. **`auth_verify`** (Client → DC):
+   *(DC speichert `challenge` mit 30 s TTL und Einmalverwendung. Unbekannte Benutzer bekommen eine gleich aussehende Antwort mit stabilem Pseudo-Salt.)*
+2. **`sc_challenge`** (Client → DC, Smartcard):
+   `{ id, op = "sc_challenge", computerId = 5 }`
+   → `{ id, ok = true, challenge = "<32hex>", domain = "ad.local", pinIter = 400 }`
+   *(60 s TTL, Einmalverwendung, nur für `mode = "smartcard"` gültig.)*
+3. **`auth_verify`** (Client → DC):
    - Passwort-Modus:
      `proof = hmacSha256(kdf(password, salt, iter), challenge)`
    - Service-/Turtle-Modus (Headless-Auth via `/etc/ad_machine.key`):
      `proof = hmacSha256(serviceKeyHash, challenge)`
-   - Smartcard-Modus:
-     `proof = hmacSha256(sha256(cardSecret .. ":" .. diskId), challenge)`
-     (Der DC speichert `cardPubHash = sha256(cardSecret .. ":" .. diskId)` und prüft `hmacSha256(cardPubHash, challenge)`. Nach 5 Fehlversuchen wird die Smartcard temporär/administrativ gesperrt.)
-   Anfrage:
-   `{ id, op = "auth_verify", uid = "alice", computerId = 5, mode = "password"|"smartcard"|"service", diskId = 42, challenge = "...", proof = "..." }`
+   - Smartcard-Modus (NFC-Karte, siehe Abschnitt 5):
+     `signature` = Ed25519-Unterschrift der Karte über `"ad-login:v1:<domain>:<challenge>"`,
+     `pinProof = hmacSha256(kdf(pin, "ad-pin:" .. pub, pinIter), "ad-pin-proof:" .. challenge)`.
+     Der DC findet den Benutzer über `pub`, prüft die Unterschrift mit dem Cryptographic Accelerator und den `pinProof` gegen den gespeicherten `pinVerifier`.
+   Anfrage (Passwort/Service):
+   `{ id, op = "auth_verify", uid = "alice", computerId = 5, mode = "password"|"service", challenge = "...", proof = "..." }`
+   Anfrage (Smartcard):
+   `{ id, op = "auth_verify", computerId = 5, mode = "smartcard", challenge = "...", pub = "<64hex>", signature = "<128hex>", pinProof = "<64hex>" }`
    Antwort:
    `{ id, ok = true, token = "<64hex>", expiresAt = <epoch_ms>, user = { uid, displayName, groups }, gpo = { ... } }`
+   Fehlercodes: `ERR_AUTH` (falsch), `ERR_LOCKED` (Bremse/Sperre aktiv).
+4. **Schutz gegen Raten:**
+   - Passwort: nach `maxPasswordFails` (Standard 5) Fehlversuchen wird das Konto 30 s gebremst, danach jeweils doppelt so lange (max. 15 min).
+   - Smartcard: nach `maxSmartcardFails` (Standard 5) falschen PINs wird die Karte gesperrt, bis ein Admin sie entsperrt.
 
 #### B. SSO-Token-Verwaltung (für SMB-Server, AI-Gateway, Clients)
 - **`token_introspect`**:
   `{ id, op = "token_introspect", token = "...", serviceSecret = "<optional>" }`
   → `{ id, ok = true, valid = true, uid = "alice", groups = {...}, computerId = 5, expiresAt = <epoch_ms> }`
   *(Wenn auf dem DC ein `serviceSecret` konfiguriert ist, müssen Dienste wie `smb_server` und `ai_gateway` es mitsenden.)*
-- **`token_revoke`** (Logout / Smartcard-Eject):
+- **`token_revoke`** (Logout / Auto-Lock):
   `{ id, op = "token_revoke", token = "..." }`
   → `{ id, ok = true }`
 
@@ -135,7 +146,7 @@ Persistiert auf dem DC:
 - **`ldap_search`**: `{ id, op = "ldap_search", token, baseDn, filter }` → `{ id, ok = true, entries = {...} }`
 - **`ldap_upsert_user`**: `{ id, op = "ldap_upsert_user", token, user = {...} }` → `{ id, ok = true }`
 - **`ldap_delete_user`**: `{ id, op = "ldap_delete_user", token, uid }` → `{ id, ok = true }`
-- **`user_set_smartcard`**: `{ id, op = "user_set_smartcard", token, uid, diskId, cardPubHash, enabled }` → `{ id, ok = true }`
+- **`sc_enroll_begin`** / **`user_set_smartcard`**: Smartcard ausstellen, entsperren, widerrufen (siehe 5.2)
 - **`gpo_get`**: `{ id, op = "gpo_get", token, computerId }` → `{ id, ok = true, gpo = {...} }`
 - **`gpo_set`**: `{ id, op = "gpo_set", token, policy = {...} }` → `{ id, ok = true }`
 
@@ -175,7 +186,7 @@ Jede Anfrage enthält `token` (AD-Session-Token). Der Server validiert das Token
 ### 4.3 Atomares File-Locking
 - Schreibmodi (`"w"`, `"a"`) erwerben automatisch ein **exklusives Lock** (`ttl = 60` s); Lesemodi (`"r"`) ein **Shared-Lock**.
 - Verwaiste Locks (z. B. nach Client-Absturz) verfallen nach `60` s automatisch, sofern der Client-Daemon sie nicht per `smb_lock_renew` (alle `25` s) verlängert.
-- Bei `disk_eject` (Smartcard entfernt) oder Logout ruft der Client sofort `smb_release_locks` auf.
+- Beim Auto-Lock (siehe 5.4) oder Logout ruft der Client sofort `smb_release_locks` auf.
 
 ### 4.4 `/net`-VFS-Overlay (`smb_client.lua`)
 - Wrappt die globale `fs`-API (`fs.list`, `fs.exists`, `fs.isDir`, `fs.isReadOnly`, `fs.getSize`, `fs.open`, `fs.makeDir`, `fs.delete`, `fs.move`, `fs.copy`, `fs.getDir`, `fs.attributes`, `fs.getFreeSpace`) und hält eine persistente TCP-Verbindung mit automatischem Reconnect.
@@ -185,35 +196,49 @@ Jede Anfrage enthält `token` (AD-Session-Token). Der Server validiert das Token
 
 ---
 
-## 5. Modul 3: Hardware-Smartcard-2FA & Desktop-Integration
+## 5. Modul 3: Smartcard (NFC) & Desktop-Integration
 
-### 5.1 Smartcard-Dateiformat (`<disk_mount>/.smartcard`)
-```lua
-{
-  version = 1,
-  uid = "alice",
-  domain = "ad.local",
-  diskId = 42,              -- muss mit disk.getID(side) uebereinstimmen
-  salt = "<16hex>",
-  iter = 200,
-  encSecret = "<hex>",      -- xorCrypt(cardSecret, kdf(pin, salt .. ":" .. diskId, iter))
-  mac = "<64hex>",          -- hmacSha256(kdf(...), uid .. ":" .. diskId .. ":" .. cardSecret)
-}
-```
-- **Schutzmodell:**
-  1. Kopieren der Datei auf eine andere Floppy scheitert an `disk.getID(side) ~= diskId`.
-  2. Auslesen ohne PIN scheitert an `encSecret` + `mac`.
-  3. Replay im Netzwerk scheitert an der DC-Challenge-Response (`hmacSha256(sha256(cardSecret .. ":" .. diskId), challenge)`).
+### 5.1 Hardware: Classic Peripherals
+Die Smartcards sind **NFC-Karten** der Mod *Classic Peripherals* (in FTB Evolution enthalten).
 
-### 5.2 Desktop-Integration (`desktop.lua`)
+| Ort | Gerät | Zweck |
+|---|---|---|
+| Client / Desktop | NFC Reader | Karte unterschreibt Login-Challenges |
+| Ausstellungs-PC | NFC Reader + Cryptographic Accelerator | Schlüssel erzeugen, Karte beschreiben |
+| Domain Controller | Cryptographic Accelerator | Ed25519-Unterschriften prüfen, sicherer Zufall |
+
+Jede Karte hat einen Ed25519-Schlüssel, der in den Speicherdaten des Minecraft-Servers liegt. Lua bekommt nur Unterschrift (`nfc_sign`) und öffentlichen Schlüssel zu sehen.
+
+Sichtbarer Karteninhalt (nicht geheim): `"ad1:<domain>:<uid>"`.
+
+### 5.2 Ausstellen (`smartcard_admin issue <uid>`)
+1. Admin meldet sich an, `sc_enroll_begin { token, uid }` → `{ nonce, domain, pinIter }` (120 s gültig, nur für diesen Admin und Benutzer).
+2. Der Ausstellungs-PC erzeugt mit dem Accelerator einen **frischen** Schlüssel und schreibt ihn mit `readonly = true` auf die Karte (`nfc_write` muss `success` melden).
+3. Die Karte unterschreibt `"ad-enroll:v1:<domain>:<uid>:<nonce>"`; der öffentliche Schlüssel muss zum erzeugten passen.
+4. `user_set_smartcard { token, uid, nonce, pub, signature, pinVerifier }` – der DC prüft Nonce und Unterschrift und speichert `pub` + `pinVerifier`. Eine Karte gehört höchstens einem Konto.
+
+Weitere Admin-Operationen: `user_set_smartcard { uid, unlockOnly = true }` (entsperren), `{ uid, remove = true }` (widerrufen).
+
+### 5.3 Schutzmodell
+- **Kopieren:** Kartendaten zu kopieren nützt nichts, der Schlüssel ist nicht auslesbar. Einen fremden Schlüssel auf die Karte zu schreiben verhindert `readonly`.
+- **Manipulierter Client:** Ohne Unterschrift der echten Karte über die aktuelle Challenge gibt es kein Token.
+- **PIN:** Wird am DC geprüft (nicht auf der Karte) – die Fehlversuch-Sperre greift also wirklich. Der DC speichert nur einen PIN-Verifier.
+- **Replay:** Challenges sind einmalig, kurzlebig und an ihren Zweck gebunden.
+
+**Bekannte Grenzen** (auch bei echten Smartcards ähnlich):
+- Ein manipulierter Terminal-PC kann ein einzelnes Durchziehen für eine Anmeldung missbrauchen.
+- Hält jemand während der Ausstellung einen Pocket Computer an den Leser, sieht er den neuen Schlüssel. Die Ausstellung bricht dann ab (kein `nfc_write`), und nichts wird registriert – die Karte ist aber schreibgeschützt und muss weggeworfen werden. Ausstellen also an einem geschützten Ort.
+- Spieler im Kreativmodus bzw. Operatoren können Items samt UUID klonen.
+
+### 5.4 Desktop-Integration (`desktop.lua`)
 - Wenn `ad_client` installiert/konfiguriert ist (`/etc/ad.cfg` existiert):
-  - **Login-Screen:** Blockiert den Desktop vor dem Start der User-Apps. Erkennt gesteckte Smartcards (`disk`-Event oder bereits eingelegte Diskette) und bietet direkt PIN-Eingabe für `card.uid` an; alternativ Username + Passwort.
-  - **Auto-Lock (`disk_eject`):** Wird die zum Login genutzte Smartcard ausgeworfen, werden sofort:
-    1. `smb_client.releaseAllLocks()` aufgerufen,
-    2. `ad_client.logout()` (`token_revoke`) ausgeführt,
-    3. alle laufenden Fenster pausiert und der Lock-Screen angezeigt.
-  - **GPO-Anwendung:** Wendet `pathExtra`, `netDrives`, `lockdown` (inkl. Blockierung von `terminate` / `os.pullEventRaw` in Apps für Nicht-Admins und Filterung erlaubter Apps) und Roaming Profiles (`/net/profiles/<uid>/desktop.cfg`) an.
-  - **UAC / Sudo-Dialog:** `ad_client.sudo(grund)` öffnet eine Abfrage für Passwort oder Smartcard-PIN vor administrativen Aktionen.
+  - **Login-Screen:** Blockiert den Desktop vor dem Start der User-Apps und lässt sich nicht mit Strg+T beenden. Benutzer + Passwort oder – wenn ein NFC Reader angeschlossen ist – Karte durchziehen und PIN eingeben.
+  - **Auto-Lock:** Die eigene Karte erneut durchziehen, den Leser abbauen oder ein abgelaufenes Token sperren sofort:
+    1. `smb_client.releaseAllLocks()`,
+    2. `ad_client.logout()` (`token_revoke`),
+    3. Lock-Screen.
+  - **GPO-Anwendung:** Wendet `pathExtra`, `netDrives`, `lockdown` (inkl. Blockierung von `terminate` in Apps für Nicht-Admins und Filterung erlaubter Apps) und Roaming Profiles (`/net/profiles/<uid>/desktop.cfg`) an.
+  - **UAC / Sudo-Dialog:** `_G.__ad_sudo(grund)` fragt Passwort oder Smartcard ab. Gültig sind der angemeldete Benutzer oder ein Domain Admin; die bestehende Sitzung bleibt unverändert.
 
 ---
 

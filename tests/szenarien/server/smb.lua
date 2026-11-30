@@ -1,0 +1,7 @@
+-- SMB-Fileserver 10.0.0.11 (Freigaben unter /srv/smb)
+local T = require("t")
+periphemu.create("top", "modem")
+T.netz("10.0.0.11")
+T.datei("/etc/smb_server.cfg", { serviceSecret = "test-secret" })
+T.datei("/srv/smb/public/willkommen.txt", "Hallo aus dem Netzlaufwerk")
+shell.run("/Apps/smb_server.lua")

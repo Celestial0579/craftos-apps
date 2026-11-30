@@ -1,0 +1,41 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  craftos:
+    name: Integrationstests (CraftOS-PC)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CRAFTOS_VERSION: v2.8.3
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: CraftOS-PC laden und pruefen
+        shell: pwsh
+        run: |
+          $base = "https://github.com/MCJack123/craftos2/releases/download/$env:CRAFTOS_VERSION"
+          $zip = "CraftOS-PC-Portable-Win64.zip"
+          Invoke-WebRequest "$base/$zip" -OutFile $zip
+          Invoke-WebRequest "$base/sha256-hashes.txt" -OutFile hashes.txt
+          $soll = (Select-String -Path hashes.txt -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line.Split(" ")[0]
+          $ist = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if (-not $soll -or $soll -ne $ist) { throw "SHA-256 stimmt nicht: soll=$soll ist=$ist" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\craftos"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\craftos" -Recurse -Filter CraftOS-PC_console.exe | Select-Object -First 1
+          if (-not $exe) { throw "CraftOS-PC_console.exe nicht gefunden" }
+          "CRAFTOS_PC=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Tests ausfuehren
+        run: python tests/run.py --timeout 300
