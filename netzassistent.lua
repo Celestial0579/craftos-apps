@@ -325,6 +325,8 @@ local function adDomainController()
     tokenTtl = 3600,
     iter = 200,
     maxSmartcardFails = 5,
+    maxPasswordFails = 5,
+    pinIter = 400,
   }
   if serviceSecret and serviceSecret ~= "" then
     dcCfg.serviceSecret = serviceSecret

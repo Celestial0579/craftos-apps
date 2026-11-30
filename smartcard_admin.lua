@@ -1,7 +1,8 @@
--- smartcard_admin.lua - Ausstellen und Verwalten von Hardware-Smartcards
+-- smartcard_admin.lua - Ausstellen und Verwalten von NFC-Smartcards
 --
+-- Braucht einen NFC Reader (Classic Peripherals) am Computer.
 -- Aufruf:
---   smartcard_admin issue <uid> [laufwerk]
+--   smartcard_admin issue <uid>
 --   smartcard_admin info
 --   smartcard_admin unlock <uid>
 --   smartcard_admin revoke <uid>
@@ -12,6 +13,7 @@ end
 
 local ip = require("ipstack")
 local ad = require("ad_client")
+local proto = require("ent_proto")
 local sc = require("smartcard")
 
 local args = { ... }
@@ -19,13 +21,6 @@ local args = { ... }
 local function frage(text, verdeckt)
   write(text)
   return read(verdeckt and "*" or nil)
-end
-
-local function findeLaufwerk(wunsch)
-  if wunsch and peripheral.hasType(wunsch, "drive") then return wunsch end
-  for _, n in ipairs(peripheral.getNames()) do
-    if peripheral.hasType(n, "drive") and disk.hasData(n) then return n end
-  end
 end
 
 local function adminLogin()
@@ -38,38 +33,76 @@ local function adminLogin()
   return true
 end
 
-ip.starte(function()
-  local cmd = (args[1] or ""):lower()
+local function ausstellen(uid)
+  uid = tostring(uid or ""):lower()
+  if not uid:match("^[%w_%-]+$") then printError("Ungueltige UID."); return end
+  if not sc.verfuegbar() then printError("Kein NFC Reader angeschlossen."); return end
 
-  if cmd == "info" then
-    local cards = sc.findCards()
-    if #cards == 0 then print("Keine Smartcard eingelegt."); return end
-    for _, c in ipairs(cards) do
-      print(string.format("Laufwerk %s | Disk-ID #%d | Benutzer: %s (%s)",
-        c.side, c.diskId, c.card.uid, c.card.domain or "ad.local"))
+  local pin1 = frage("Neue Smartcard-PIN (mind. 4 Zeichen): ", true)
+  local pin2 = frage("PIN wiederholen: ", true)
+  if pin1 ~= pin2 then printError("PINs stimmen nicht ueberein."); return end
+  if #pin1 < 4 then printError("PIN zu kurz."); return end
+
+  if not adminLogin() then return end
+  local beginn, berr = ad.scEnrollBegin(uid)
+  if not beginn then printError("DC: " .. tostring(berr)); return end
+  local domain = beginn.domain
+
+  print("Schritt 1/2: Neue (leere) NFC-Karte an den Leser halten ...")
+  local erwartet, aerr = sc.ausstellen(domain, uid)
+  if not erwartet then
+    if aerr == "readonly" then
+      printError("Karte ist schon schreibgeschuetzt (bereits ausgestellt). Bitte neue Karte nehmen.")
+    elseif aerr == "zeit" then
+      printError("Zeit abgelaufen.")
+    else
+      printError(tostring(aerr))
     end
     return
   end
 
-  if cmd == "issue" then
-    local uid = args[2] or frage("Benutzer (UID): ")
-    local side = findeLaufwerk(args[3])
-    if not side then printError("Kein Diskettenlaufwerk mit eingelegter Diskette gefunden."); return end
-    local pin1 = frage("Neue Smartcard-PIN: ", true)
-    local pin2 = frage("PIN wiederholen: ", true)
-    if pin1 == "" or pin1 ~= pin2 then printError("PINs stimmen nicht ueberein."); return end
+  print("Schritt 2/2: Karte noch einmal an den Leser halten ...")
+  local sig, pub = sc.signiere(proto.scEnrollNachricht(domain, uid, beginn.nonce))
+  if not sig then printError("Keine Unterschrift erhalten: " .. tostring(pub)); return end
+  if pub ~= erwartet then
+    printError("Das war eine andere Karte als in Schritt 1. Abbruch.")
+    return
+  end
 
-    if not adminLogin() then return end
-    print("Erzeuge kryptografisches Zertifikat ...")
-    local prov, perr = sc.provision(side, uid, pin1, ad.ladeCfg().domain)
-    if not prov then printError(perr); return end
+  local res, rerr = ad.setSmartcard(uid, beginn.nonce, pub, sig, sc.pinVerifier(pin1, pub, beginn.pinIter))
+  if res then
+    print("Smartcard fuer '" .. uid .. "' ausgestellt (Kennung " .. pub:sub(1, 16) .. ").")
+  else
+    printError("DC-Fehler: " .. tostring(rerr))
+  end
+end
 
-    local res, rerr = ad.setSmartcard(prov.uid, prov.diskId, prov.cardPubHash)
-    if res then
-      print("Smartcard #" .. prov.diskId .. " fuer '" .. prov.uid .. "' ausgestellt und am DC registriert.")
-    else
-      printError("DC-Fehler: " .. tostring(rerr))
+ip.starte(function()
+  local cmd = (args[1] or ""):lower()
+
+  if cmd == "info" then
+    local reader, name = sc.leser()
+    if not reader then printError(name); return end
+    print("Karte an den Leser halten ...")
+    local t = os.startTimer(20)
+    while true do
+      local e = table.pack(os.pullEvent())
+      local domain, uid, pub = sc.leseEreignis(e, name)
+      if domain then
+        print("Benutzer: " .. uid .. " (" .. domain .. ")")
+        print("Kennung:  " .. (pub and pub:sub(1, 16) or "kein Schluessel"))
+        return
+      elseif e[1] == "nfc_data" and e[2] == name then
+        print("Keine Smartcard dieses Systems.")
+        return
+      elseif e[1] == "timer" and e[2] == t then
+        print("Keine Karte erkannt.")
+        return
+      end
     end
+
+  elseif cmd == "issue" then
+    ausstellen(args[2] or frage("Benutzer (UID): "))
 
   elseif cmd == "unlock" then
     if not adminLogin() then return end
@@ -85,9 +118,10 @@ ip.starte(function()
 
   else
     print("Verwendung:")
-    print("  smartcard_admin issue <uid> [laufwerk]")
+    print("  smartcard_admin issue <uid>")
     print("  smartcard_admin info")
     print("  smartcard_admin unlock <uid>")
     print("  smartcard_admin revoke <uid>")
   end
 end)
+

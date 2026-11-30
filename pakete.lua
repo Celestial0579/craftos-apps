@@ -118,11 +118,11 @@ return {
     dateien = { "smb_server.lua" }, braucht = { "netz-basis", "ent-krypto" },
   },
   smartcard = {
-    text = "Hardware-Smartcard-2FA (Client)", geraet = "erweitert",
+    text = "Smartcard-Login mit NFC-Karten (Client)", geraet = "computer",
     dateien = { "smartcard.lua" }, braucht = { "ent-krypto", "ad-basis" },
   },
   ["smartcard-admin"] = {
-    text = "Smartcard-Ausstellung (Admin)", geraet = "computer",
+    text = "Smartcard-Ausstellung (Admin, NFC Reader)", geraet = "computer",
     dateien = { "smartcard_admin.lua" }, braucht = { "smartcard", "ad-basis" },
   },
   ["ai-client"] = {

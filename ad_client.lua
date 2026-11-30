@@ -113,22 +113,55 @@ function A.login(uid, password)
   return true, _G.__ad_session
 end
 
-function A.loginSmartcard(uid, diskId, cardSecret, diskSide)
-  local resp, err = doAuth(uid, "smartcard", { diskId = diskId }, function(ch)
-    local pubHash = krypto.sha256(cardSecret .. ":" .. tostring(diskId), 0)
-    return krypto.hmacSha256(pubHash, ch.challenge)
-  end)
-  if not resp then return false, err end
+-- Smartcard-Anmeldung (NFC). Zweistufig, damit die Oberflaeche zwischen
+-- "Karte durchziehen" und "PIN eingeben" eigene Masken zeigen kann:
+--   local ch = A.scChallenge()
+--   local sig, pub = smartcard.signiere(proto.scLoginNachricht(ch.domain, ch.challenge))
+--   A.scVerify(ch, sig, pub, pin)
+function A.scChallenge()
+  local resp, err = dcCall({ op = "sc_challenge", computerId = os.getComputerID() }, 10)
+  if not resp then return nil, err end
+  if not resp.ok then return nil, resp.err or "Challenge fehlgeschlagen" end
+  return resp
+end
+
+local function scVerifyRoh(ch, sigHex, pubHex, pin)
+  local sc = require("smartcard")
+  local resp, err = dcCall({
+    op = "auth_verify",
+    mode = "smartcard",
+    computerId = os.getComputerID(),
+    challenge = ch.challenge,
+    pub = pubHex,
+    signature = sigHex,
+    pinProof = sc.pinProof(pin, pubHex, ch.pinIter, ch.challenge),
+  }, 12)
+  if not resp then return nil, err end
+  if not resp.ok then return nil, resp.err or "Anmeldung fehlgeschlagen", resp.code end
+  return resp
+end
+
+function A.scVerify(ch, sigHex, pubHex, pin, leserName)
+  local resp, err, code = scVerifyRoh(ch, sigHex, pubHex, pin)
+  if not resp then return false, err, code end
   _G.__ad_session = {
     token = resp.token,
     expiresAt = resp.expiresAt,
     user = resp.user,
     gpo = resp.gpo or {},
     authMode = "smartcard",
-    diskId = diskId,
-    diskSide = diskSide,
+    cardPub = pubHex,
+    reader = leserName,
   }
   return true, _G.__ad_session
+end
+
+-- UAC mit Smartcard: prueft, ohne die aktive Sitzung zu ersetzen
+function A.scPruefen(ch, sigHex, pubHex, pin)
+  local resp, err, code = scVerifyRoh(ch, sigHex, pubHex, pin)
+  if not resp then return false, err, code end
+  pcall(dcCall, { op = "token_revoke", token = resp.token }, 5)
+  return true, resp.user
 end
 
 -- Headless Service-Login fuer Turtles (z. B. /etc/ad_machine.key)
@@ -162,17 +195,11 @@ function A.verifyPassword(uid, password)
     return krypto.hmacSha256(passHash, ch.challenge)
   end)
   if not resp then return false, err end
+  -- Nur Pruefung: das dabei ausgestellte Token sofort wieder verwerfen
+  pcall(dcCall, { op = "token_revoke", token = resp.token }, 5)
   return true, resp.user
 end
 
-function A.verifySmartcard(uid, diskId, cardSecret)
-  local resp, err = doAuth(uid, "smartcard", { diskId = diskId }, function(ch)
-    local pubHash = krypto.sha256(cardSecret .. ":" .. tostring(diskId), 0)
-    return krypto.hmacSha256(pubHash, ch.challenge)
-  end)
-  if not resp then return false, err end
-  return true, resp.user
-end
 
 function A.logout()
   local s = _G.__ad_session
@@ -205,8 +232,17 @@ function A.deleteUser(uid)
   return adminCall({ op = "ldap_delete_user", uid = uid })
 end
 
-function A.setSmartcard(uid, diskId, cardPubHash)
-  return adminCall({ op = "user_set_smartcard", uid = uid, diskId = diskId, cardPubHash = cardPubHash, enabled = true })
+-- Ausstellen in zwei Schritten: Nonce holen, Karte unterschreiben lassen,
+-- dann oeffentlichen Schluessel + PIN-Verifier registrieren.
+function A.scEnrollBegin(uid)
+  return adminCall({ op = "sc_enroll_begin", uid = uid })
+end
+
+function A.setSmartcard(uid, nonce, pubHex, sigHex, pinVerifier)
+  return adminCall({
+    op = "user_set_smartcard", uid = uid, nonce = nonce,
+    pub = pubHex, signature = sigHex, pinVerifier = pinVerifier,
+  })
 end
 
 function A.unlockSmartcard(uid)

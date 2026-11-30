@@ -26,6 +26,8 @@ local cfg = proto.ladeCfg(CFG_PATH, {
   iter = 200,
   serviceSecret = "",
   maxSmartcardFails = 5,
+  maxPasswordFails = 5,
+  pinIter = 400,
 })
 if not fs.exists(CFG_PATH) then proto.speichereCfg(CFG_PATH, cfg) end
 
@@ -104,9 +106,23 @@ end
 
 db = ladeOderInitDb()
 
+-- Alte Floppy-Smartcards (ohne oeffentlichen Schluessel) sind nicht mehr gueltig
+do
+  local geaendert = false
+  for _, u in pairs(db.users) do
+    if type(u.smartcard) == "table" and not u.smartcard.pub then
+      u.smartcard = nil
+      geaendert = true
+      print("Alte Floppy-Smartcard entfernt: " .. tostring(u.uid))
+    end
+  end
+  if geaendert then speichereDb() end
+end
+
 -- ================= Laufzeit-Zustand =================
-local challenges = {} -- challenge -> { uid, computerId, expiresAt }
+local challenges = {} -- challenge -> { uid | zweck, computerId, expiresAt }
 local tokens = {}     -- token -> { uid, groups, computerId, expiresAt }
+local pwFehler = {}   -- uid -> { n, bis } (Bremse gegen Passwort-Raten)
 
 local function bereinigeLaufzeit()
   local t = nowMs()
@@ -116,6 +132,47 @@ local function bereinigeLaufzeit()
   for k, tok in pairs(tokens) do
     if t > tok.expiresAt then tokens[k] = nil end
   end
+  for k, f in pairs(pwFehler) do
+    if t > (f.bis or 0) + 3600000 then pwFehler[k] = nil end
+  end
+end
+
+-- Nach maxPasswordFails Fehlversuchen wird das Konto voruebergehend
+-- gebremst: 30 s, dann jeweils doppelt so lange, hoechstens 15 min.
+local function pwGesperrt(uid)
+  local f = pwFehler[uid]
+  return f and f.bis and nowMs() < f.bis
+end
+
+local function pwFehlschlag(uid)
+  local f = pwFehler[uid] or { n = 0 }
+  f.n = f.n + 1
+  local grenze = cfg.maxPasswordFails or 5
+  if f.n >= grenze then
+    f.bis = nowMs() + math.min(30000 * 2 ^ (f.n - grenze), 900000)
+  end
+  pwFehler[uid] = f
+end
+
+-- Ed25519-Pruefung ueber den Cryptographic Accelerator
+local function pruefeSignatur(nachricht, sigHex, pubHex)
+  if not krypto.istHex(sigHex, 128) or not krypto.istHex(pubHex, 64) then return false end
+  local acc = krypto.beschleuniger()
+  if not acc then return nil, "DC hat keinen Cryptographic Accelerator" end
+  local ok, res = pcall(acc.verify, nachricht, krypto.fromHex(sigHex), krypto.fromHex(pubHex))
+  return ok and res == true
+end
+
+local function userMitKarte(pubHex)
+  for _, u in pairs(db.users) do
+    if u.smartcard and u.smartcard.pub == pubHex then return u end
+  end
+end
+
+-- Gleichbleibendes Pseudo-Salt fuer unbekannte Benutzer (gegen Ausprobieren,
+-- welche Namen es gibt: ein echtes Salt aendert sich auch nicht)
+local function dummySalt(uid)
+  return krypto.hmacSha256(db.dcSecret, "dummy-salt:" .. uid):sub(1, 16)
 end
 
 local function istInGruppe(user, gruppe)
@@ -178,7 +235,7 @@ local function sichererUser(u)
     disabled = u.disabled,
     isService = u.isService or false,
     smartcard = u.smartcard and {
-      diskId = u.smartcard.diskId,
+      fingerprint = tostring(u.smartcard.pub):sub(1, 16),
       enabled = u.smartcard.enabled,
       fails = u.smartcard.fails or 0,
     } or nil,
@@ -196,17 +253,17 @@ local function verarbeite(req, clientIp)
   if op == "auth_challenge" then
     local uid = type(req.uid) == "string" and req.uid:lower() or ""
     local u = db.users[uid]
+    local ch = krypto.randomHex(16)
+    challenges[ch] = { uid = uid, computerId = req.computerId, expiresAt = nowMs() + 30000 }
     if not u or u.disabled then
-      -- Dummy-Challenge gegen User-Enumeration
+      -- Gleiche Antwort wie bei echten Konten (gegen Ausprobieren von Namen)
       return proto.okResp(id, {
-        challenge = krypto.randomHex(16),
-        salt = krypto.randomHex(8),
+        challenge = ch,
+        salt = dummySalt(uid),
         iter = cfg.iter,
         smartcardAllowed = false,
       })
     end
-    local ch = krypto.randomHex(16)
-    challenges[ch] = { uid = uid, computerId = req.computerId, expiresAt = nowMs() + 30000 }
     return proto.okResp(id, {
       challenge = ch,
       salt = u.salt,
@@ -214,54 +271,74 @@ local function verarbeite(req, clientIp)
       smartcardAllowed = (u.smartcard ~= nil and u.smartcard.enabled == true),
     })
 
+  elseif op == "sc_challenge" then
+    -- Challenge fuer Smartcard-Login (Benutzer ergibt sich aus der Karte)
+    local ch = krypto.randomHex(16)
+    challenges[ch] = { zweck = "sc", computerId = req.computerId, expiresAt = nowMs() + 60000 }
+    return proto.okResp(id, { challenge = ch, domain = cfg.domain, pinIter = cfg.pinIter or 400 })
+
   elseif op == "auth_verify" then
-    local uid = type(req.uid) == "string" and req.uid:lower() or ""
-    local ch = challenges[req.challenge]
-    challenges[req.challenge] = nil -- Einmalverwendung
-    if not ch or ch.uid ~= uid or nowMs() > ch.expiresAt then
+    local mode = req.mode or "password"
+    local ch = type(req.challenge) == "string" and challenges[req.challenge] or nil
+    challenges[req.challenge or ""] = nil -- Einmalverwendung
+    if not ch or nowMs() > ch.expiresAt then
       return proto.errResp(id, "ERR_AUTH", "Challenge ungueltig oder abgelaufen")
     end
-    local u = db.users[uid]
-    if not u or u.disabled then
-      return proto.errResp(id, "ERR_AUTH", "Konto deaktiviert oder unbekannt")
-    end
-    local mode = req.mode or "password"
-    local ok = false
+
+    local u
     if mode == "password" or mode == "service" then
-      local expected = krypto.hmacSha256(u.passHash, req.challenge)
-      ok = krypto.constEq(expected, req.proof)
+      local uid = type(req.uid) == "string" and req.uid:lower() or ""
+      if ch.zweck or ch.uid ~= uid then
+        return proto.errResp(id, "ERR_AUTH", "Challenge ungueltig oder abgelaufen")
+      end
+      if pwGesperrt(uid) then
+        return proto.errResp(id, "ERR_LOCKED", "Zu viele Fehlversuche, bitte spaeter erneut")
+      end
+      u = db.users[uid]
+      if not u or u.disabled then
+        pwFehlschlag(uid)
+        return proto.errResp(id, "ERR_AUTH", "Anmeldedaten ungueltig")
+      end
+      if not krypto.constEq(krypto.hmacSha256(u.passHash, req.challenge), req.proof) then
+        pwFehlschlag(uid)
+        return proto.errResp(id, "ERR_AUTH", "Anmeldedaten ungueltig")
+      end
+      pwFehler[uid] = nil
+
     elseif mode == "smartcard" then
+      if ch.zweck ~= "sc" then
+        return proto.errResp(id, "ERR_AUTH", "Challenge ungueltig oder abgelaufen")
+      end
+      local pub = type(req.pub) == "string" and req.pub:lower() or ""
+      u = userMitKarte(pub)
+      if not u or u.disabled then
+        return proto.errResp(id, "ERR_AUTH", "Karte ist keinem Konto zugeordnet")
+      end
       local sc = u.smartcard
-      if not sc or not sc.enabled then
-        return proto.errResp(id, "ERR_AUTH", "Keine aktive Smartcard hinterlegt")
+      if not sc.enabled then
+        return proto.errResp(id, "ERR_LOCKED", "Smartcard gesperrt - Administrator kontaktieren")
       end
-      if tonumber(req.diskId) ~= tonumber(sc.diskId) then
+      -- 1. Besitz: Unterschrift der Karte ueber genau diese Challenge
+      local sigOk, sigErr = pruefeSignatur(proto.scLoginNachricht(cfg.domain, req.challenge), req.signature, pub)
+      if sigOk == nil then return proto.errResp(id, "ERR_INTERNAL", sigErr) end
+      if not sigOk then
+        return proto.errResp(id, "ERR_AUTH", "Unterschrift der Karte ungueltig")
+      end
+      -- 2. Wissen: PIN, geprueft hier am DC (Sperre greift wirklich)
+      local erwartet = krypto.hmacSha256(sc.pinVerifier, "ad-pin-proof:" .. req.challenge)
+      if not krypto.constEq(erwartet, req.pinProof) then
         sc.fails = (sc.fails or 0) + 1
-        if sc.fails >= (cfg.maxSmartcardFails or 5) then sc.enabled = false end
+        local gesperrt = sc.fails >= (cfg.maxSmartcardFails or 5)
+        if gesperrt then sc.enabled = false end
         speichereDb()
-        return proto.errResp(id, "ERR_AUTH", "Smartcard Disk-ID stimmt nicht")
+        return proto.errResp(id, gesperrt and "ERR_LOCKED" or "ERR_AUTH",
+          gesperrt and "Smartcard wegen Fehlversuchen gesperrt" or "Falsche PIN")
       end
-      local expected = krypto.hmacSha256(sc.cardPubHash, req.challenge)
-      ok = krypto.constEq(expected, req.proof)
-      if not ok then
-        sc.fails = (sc.fails or 0) + 1
-        if sc.fails >= (cfg.maxSmartcardFails or 5) then
-          sc.enabled = false
-          speichereDb()
-          return proto.errResp(id, "ERR_AUTH", "Smartcard wegen Fehlversuchen gesperrt")
-        end
-        speichereDb()
-      elseif (sc.fails or 0) > 0 then
-        sc.fails = 0
-        speichereDb()
-      end
+      if (sc.fails or 0) > 0 then sc.fails = 0; speichereDb() end
     else
       return proto.errResp(id, "ERR_BAD_REQUEST", "Unbekannter Auth-Modus")
     end
-
-    if not ok then
-      return proto.errResp(id, "ERR_AUTH", "Anmeldedaten ungueltig")
-    end
+    local uid = u.uid
 
     -- Computer-Objekt mitfuehren
     if req.computerId then
@@ -391,8 +468,27 @@ local function verarbeite(req, clientIp)
       return proto.errResp(id, "ERR_BAD_REQUEST", "Benutzer kann nicht geloescht werden")
     end
     db.users[uid] = nil
+    for _, grp in pairs(db.groups) do
+      local neu = {}
+      for _, m in ipairs(grp.members or {}) do
+        if m ~= uid then neu[#neu + 1] = m end
+      end
+      grp.members = neu
+    end
+    for k, tok in pairs(tokens) do
+      if tok.uid == uid then tokens[k] = nil end
+    end
     speichereDb()
     return proto.okResp(id)
+
+  elseif op == "sc_enroll_begin" then
+    -- Einmal-Nonce, die die neue Karte beim Ausstellen unterschreiben muss
+    if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
+    local uid = type(req.uid) == "string" and req.uid:lower() or ""
+    if not db.users[uid] then return proto.errResp(id, "ERR_NOT_FOUND", "Benutzer unbekannt") end
+    local nonce = krypto.randomHex(16)
+    challenges[nonce] = { zweck = "enroll", uid = uid, admin = caller.uid, expiresAt = nowMs() + 120000 }
+    return proto.okResp(id, { nonce = nonce, domain = cfg.domain, pinIter = cfg.pinIter or 400 })
 
   elseif op == "user_set_smartcard" then
     if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
@@ -401,22 +497,39 @@ local function verarbeite(req, clientIp)
     if not u then return proto.errResp(id, "ERR_NOT_FOUND", "Benutzer unbekannt") end
     if req.remove then
       u.smartcard = nil
-    elseif req.unlockOnly and u.smartcard then
+    elseif req.unlockOnly then
+      if not u.smartcard then return proto.errResp(id, "ERR_NOT_FOUND", "Keine Smartcard hinterlegt") end
       u.smartcard.enabled = true
       u.smartcard.fails = 0
     else
-      if not tonumber(req.diskId) or type(req.cardPubHash) ~= "string" then
-        return proto.errResp(id, "ERR_BAD_REQUEST", "diskId und cardPubHash erforderlich")
+      local ch = type(req.nonce) == "string" and challenges[req.nonce] or nil
+      challenges[req.nonce or ""] = nil
+      if not ch or ch.zweck ~= "enroll" or ch.uid ~= uid or ch.admin ~= caller.uid or nowMs() > ch.expiresAt then
+        return proto.errResp(id, "ERR_AUTH", "Ausstellung abgelaufen, bitte neu starten")
+      end
+      local pub = type(req.pub) == "string" and req.pub:lower() or ""
+      if not krypto.istHex(req.pinVerifier, 64) then
+        return proto.errResp(id, "ERR_BAD_REQUEST", "pinVerifier fehlt")
+      end
+      -- Die Karte muss beweisen, dass sie den Schluessel wirklich besitzt
+      local sigOk, sigErr = pruefeSignatur(proto.scEnrollNachricht(cfg.domain, uid, req.nonce), req.signature, pub)
+      if sigOk == nil then return proto.errResp(id, "ERR_INTERNAL", sigErr) end
+      if not sigOk then return proto.errResp(id, "ERR_AUTH", "Unterschrift der Karte ungueltig") end
+      local besitzer = userMitKarte(pub)
+      if besitzer and besitzer.uid ~= uid then
+        return proto.errResp(id, "ERR_CONFLICT", "Karte gehoert schon zu '" .. besitzer.uid .. "'")
       end
       u.smartcard = {
-        diskId = tonumber(req.diskId),
-        cardPubHash = req.cardPubHash,
-        enabled = req.enabled ~= false,
+        pub = pub,
+        pinVerifier = req.pinVerifier:lower(),
+        enabled = true,
         fails = 0,
+        issuedAt = nowMs(),
+        issuedBy = caller.uid,
       }
     end
     speichereDb()
-    return proto.okResp(id)
+    return proto.okResp(id, { user = sichererUser(u) })
 
   elseif op == "gpo_list" then
     if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
@@ -457,6 +570,9 @@ end
 
 ip.starte(function()
   print("AD Domain Controller (" .. cfg.domain .. ") auf " .. tostring(ip.meineIp()) .. ":" .. cfg.port)
+  if not krypto.beschleuniger() then
+    printError("Kein Cryptographic Accelerator: Smartcard-Login nicht moeglich.")
+  end
   local okA, fA = ip.dnsEintragen(cfg.host)
   local okSrv, fSrv = ip.dnsEintragen("_ldap._tcp." .. cfg.domain, "SRV", {
     prio = 10, weight = 10, port = cfg.port, target = cfg.host

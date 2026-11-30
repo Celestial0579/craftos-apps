@@ -170,13 +170,36 @@ function M.constEq(a, b)
   return diff == 0
 end
 
+-- Cryptographic Accelerator (Classic Peripherals), falls angeschlossen
+function M.beschleuniger()
+  if not (peripheral and peripheral.getNames) then return nil end
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.hasType(n, "cryptographic_accelerator") then
+      return peripheral.wrap(n), n
+    end
+  end
+end
+
+-- Zufall: bevorzugt sicherer Zufall des Accelerators (SecureRandom auf dem
+-- Server). Sonst ein verketteter Pool aus Zeit, Zaehler und math.random -
+-- jede Ausgabe fliesst in den Pool zurueck, damit sich Werte nicht wiederholen.
 local entropyCounter = 0
+local pool = ""
 function M.randomHex(byteCount)
   byteCount = byteCount or 16
+  local acc = M.beschleuniger()
+  if acc and acc.randomBytes then
+    local ok, b = pcall(acc.randomBytes, byteCount)
+    if ok and type(b) == "string" and #b == byteCount then
+      pool = M.sha256(pool .. b, 0)
+      return hexVonBytes(b)
+    end
+  end
   local out = {}
   while #table.concat(out) < byteCount * 2 do
     entropyCounter = entropyCounter + 1
     local seed = table.concat({
+      pool,
       tostring(os and os.epoch and os.epoch("utc") or 0),
       tostring(os and os.clock and os.clock() or 0),
       tostring(os and os.getComputerID and os.getComputerID() or 0),
@@ -184,9 +207,14 @@ function M.randomHex(byteCount)
       tostring(math.random(1, 2147483647)),
       tostring(entropyCounter),
     }, ":")
-    out[#out + 1] = M.sha256(seed, 0)
+    pool = M.sha256("pool:" .. seed, 0)
+    out[#out + 1] = M.sha256("out:" .. seed, 0)
   end
   return table.concat(out):sub(1, byteCount * 2)
+end
+
+function M.istHex(s, laenge)
+  return type(s) == "string" and (not laenge or #s == laenge) and s:match("^%x*$") ~= nil
 end
 
 -- Stream-XOR-Verschluesselung auf Basis von SHA-256-Keystream (z. B. Smartcard-Secret)

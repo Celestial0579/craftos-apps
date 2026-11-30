@@ -50,7 +50,7 @@ ip.starte(function()
     local res, err = ad.search("")
     if not res then printError(err); return end
     for _, u in ipairs(res.entries) do
-      local sc = u.smartcard and (" [SC#" .. u.smartcard.diskId .. (u.smartcard.enabled and "" or " GESPERRT") .. "]") or ""
+      local sc = u.smartcard and (" [SC " .. tostring(u.smartcard.fingerprint):sub(1, 8) .. (u.smartcard.enabled and "" or " GESPERRT") .. "]") or ""
       local dis = u.disabled and " [DEAKTIVIERT]" or ""
       print(string.format("%-12s %-20s (%s)%s%s", u.uid, u.displayName or "", table.concat(u.groups or {}, ","), sc, dis))
     end

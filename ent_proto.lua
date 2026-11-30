@@ -86,6 +86,32 @@ function P.rpcCall(ip, host, port, req, timeout)
   return resp
 end
 
+-- ================= Smartcard-Nachrichten =================
+-- Was eine NFC-Karte unterschreibt. Festes Praefix + Domain + Benutzer, damit
+-- eine Unterschrift nur fuer genau diesen Zweck gilt.
+P.KARTEN_PRAEFIX = "ad1"
+
+-- Der DC erkennt den Benutzer am oeffentlichen Schluessel der Karte, deshalb
+-- steht hier kein Benutzername (ein Durchziehen genuegt).
+function P.scLoginNachricht(domain, challenge)
+  return "ad-login:v1:" .. tostring(domain) .. ":" .. tostring(challenge)
+end
+
+function P.scEnrollNachricht(domain, uid, nonce)
+  return "ad-enroll:v1:" .. tostring(domain) .. ":" .. tostring(uid) .. ":" .. tostring(nonce)
+end
+
+-- Sichtbare Kartendaten (nicht geheim, nur damit der Login den Benutzer kennt)
+function P.scKartenDaten(domain, uid)
+  return P.KARTEN_PRAEFIX .. ":" .. tostring(domain) .. ":" .. tostring(uid)
+end
+
+function P.scLeseKartenDaten(daten)
+  if type(daten) ~= "string" then return nil end
+  local domain, uid = daten:match("^ad1:([%w%.%-]+):([%w_%-]+)$")
+  return domain, uid
+end
+
 function P.errResp(id, code, err)
   return { id = id, ok = false, code = code or "ERR_INTERNAL", err = err or "Fehler" }
 end
