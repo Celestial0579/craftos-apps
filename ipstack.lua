@@ -808,26 +808,32 @@ local function hostsDatei(name)
   return treffer
 end
 
-function S.aufloesen(name)
-  if S.ipZahl(name) then return name end
+function S.aufloesen(name, rtype)
+  rtype = type(rtype) == "string" and rtype:upper() or "A"
+  if rtype == "A" and S.ipZahl(name) then return name end
   name = name:lower()
-  if name == "localhost" then return S.meineIp() end
-  local h = hostsDatei(name)
-  if h then return h end
-  local c = dnsCache[name]
-  if c and os.clock() - c.zeit < 120 then return c.ip end
+  if rtype == "A" and name == "localhost" then return S.meineIp() end
+  if rtype == "A" then
+    local h = hostsDatei(name)
+    if h then return h end
+  end
+  local cacheKey = rtype .. ":" .. name
+  local c = dnsCache[cacheKey]
+  if c and os.clock() - c.zeit < 120 then return c.wert end
   if not S.cfg.dns then return nil, "Kein DNS-Server eingestellt." end
   local sock = S.udp()
   for _ = 1, 3 do
-    sock:senden(S.cfg.dns, 53, { typ = "frage", name = name })
+    sock:senden(S.cfg.dns, 53, { typ = "frage", name = name, rtype = rtype })
     local ende = os.clock() + 1.5
     while os.clock() < ende do
       local d = sock:empfangen(ende - os.clock())
-      if type(d) == "table" and d.typ == "antwort" and d.name == name then
+      if type(d) == "table" and d.typ == "antwort" and d.name == name
+        and ((d.rtype or "A"):upper() == rtype) then
         sock:schliessen()
-        if d.ip then
-          dnsCache[name] = { ip = d.ip, zeit = os.clock() }
-          return d.ip
+        local wert = d.wert ~= nil and d.wert or d.ip
+        if wert then
+          dnsCache[cacheKey] = { wert = wert, zeit = os.clock() }
+          return wert
         end
         return nil, "Name unbekannt: " .. name
       end
@@ -838,11 +844,21 @@ function S.aufloesen(name)
 end
 
 -- Eigenen Namen beim DNS-Server eintragen (fuer Server)
-function S.dnsEintragen(name)
+-- Aufruf: ip.dnsEintragen(name) -> A-Record mit eigener IP
+--         ip.dnsEintragen(name, "MX", { pref = 10, host = "mail.firestrike.mc" })
+--         ip.dnsEintragen(name, "SRV", { prio = 10, weight = 0, port = 389, target = "dc.ad.local" })
+function S.dnsEintragen(name, rtype, wert)
   if not S.cfg.dns then return false, "Kein DNS-Server eingestellt." end
+  rtype = type(rtype) == "string" and rtype:upper() or "A"
   local sock = S.udp()
   for _ = 1, 3 do
-    sock:senden(S.cfg.dns, 53, { typ = "eintragen", name = name:lower(), ip = S.meineIp() })
+    sock:senden(S.cfg.dns, 53, {
+      typ = "eintragen",
+      name = name:lower(),
+      rtype = rtype,
+      ip = S.meineIp(),
+      wert = wert,
+    })
     local d = sock:empfangen(1.5)
     if type(d) == "table" and d.typ == "eingetragen" then
       sock:schliessen()

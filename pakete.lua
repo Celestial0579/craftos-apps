@@ -91,4 +91,46 @@ return {
     text = "Mailserver",
     dateien = { "mailserver.lua" }, braucht = { "netz-basis" },
   },
+
+  -- Enterprise-Infrastruktur (Bibliotheken, Clients, Server)
+  ["ent-krypto"] = {
+    text = "Enterprise Krypto- und Protokoll-Basis", intern = true,
+    dateien = { "ent_krypto.lua", "ent_proto.lua" },
+  },
+  ["ad-basis"] = {
+    text = "AD-Client-Bibliothek (SSO, GPOs)", intern = true,
+    dateien = { "ad_client.lua" }, braucht = { "netz-basis", "ent-krypto" },
+  },
+  ["ad-dc"] = {
+    text = "AD Domain Controller (LDAP, SSO, GPOs)",
+    dateien = { "ad_dc.lua", "ad_admin.lua" }, braucht = { "netz-basis", "ent-krypto", "ad-basis" },
+  },
+  ["ad-admin"] = {
+    text = "AD-Verwaltungswerkzeug (Client)", geraet = "computer",
+    dateien = { "ad_admin.lua" }, braucht = { "ad-basis" },
+  },
+  ["smb-client"] = {
+    text = "SMB-Client & /net-VFS-Overlay", geraet = "computer",
+    dateien = { "smb_client.lua" }, braucht = { "netz-basis", "ent-krypto", "ad-basis" },
+  },
+  ["smb-server"] = {
+    text = "Zentraler SMB-Fileserver",
+    dateien = { "smb_server.lua" }, braucht = { "netz-basis", "ent-krypto" },
+  },
+  smartcard = {
+    text = "Hardware-Smartcard-2FA (Client)", geraet = "erweitert",
+    dateien = { "smartcard.lua" }, braucht = { "ent-krypto", "ad-basis" },
+  },
+  ["smartcard-admin"] = {
+    text = "Smartcard-Ausstellung (Admin)", geraet = "computer",
+    dateien = { "smartcard_admin.lua" }, braucht = { "smartcard", "ad-basis" },
+  },
+  ["ai-client"] = {
+    text = "AI-Gateway-Client & Chat-App", geraet = "computer",
+    dateien = { "ai_client.lua", "ai_chat.lua" }, braucht = { "netz-basis", "ent-krypto", "ad-basis" },
+  },
+  ["ai-gateway"] = {
+    text = "Zentrales AI-Gateway (Responses API)",
+    dateien = { "ai_gateway.lua" }, braucht = { "netz-basis", "ent-krypto" },
+  },
 }

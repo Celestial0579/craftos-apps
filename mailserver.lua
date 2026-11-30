@@ -99,9 +99,25 @@ local function smtpSchritt(s, befehl, erwartet)
   return true
 end
 
+local function zieleFuerDomain(d)
+  local mx = ip.aufloesen(d, "MX")
+  local liste = {}
+  if type(mx) == "table" and #mx > 0 then
+    for _, e in ipairs(mx) do
+      if e.ip or e.host then liste[#liste + 1] = e.ip or e.host end
+    end
+  end
+  if #liste == 0 then liste[1] = d end
+  return liste
+end
+
 local function zustellen(von, an, text)
   local _, ziel = adresse(an)
-  local s, fehler = ip.tcpVerbinde(ziel, 25, 10)
+  local s, fehler
+  for _, h in ipairs(zieleFuerDomain(ziel)) do
+    s, fehler = ip.tcpVerbinde(h, 25, 10)
+    if s then break end
+  end
   if not s then return false, fehler end
   local ok, f = smtpSchritt(s, nil, "2")
   if ok then ok, f = smtpSchritt(s, "HELO " .. domain, "2") end
@@ -180,8 +196,17 @@ local function smtp(s)
       elseif d == domain and angemeldet ~= n then
         sag("530 Fuer Absender von " .. domain .. " erst AUTH")
       elseif d ~= domain then
-        local echteIp = ip.aufloesen(d)
-        if echteIp ~= vonIp then sag("550 Absender " .. d .. " passt nicht zu " .. vonIp)
+        local passt = (ip.aufloesen(d) == vonIp)
+        if not passt then
+          local mx = ip.aufloesen(d, "MX")
+          if type(mx) == "table" then
+            for _, e in ipairs(mx) do
+              local mip = e.ip or (e.host and ip.aufloesen(e.host))
+              if mip == vonIp then passt = true; break end
+            end
+          end
+        end
+        if not passt then sag("550 Absender " .. d .. " passt nicht zu " .. vonIp)
         else von = n .. "@" .. d; an = {}; sag("250 OK") end
       else
         von = n .. "@" .. d; an = {}
@@ -325,8 +350,15 @@ end
 ip.starte(function()
   print("Mailserver " .. domain .. " auf " .. tostring(ip.meineIp())
     .. (offen and " (Anmeldung offen)" or " (Anmeldung zu)") .. " - Strg+T beendet")
-  local ok, fehler = ip.dnsEintragen(domain)
-  if ok then print("Im DNS eingetragen.") else printError("DNS: " .. tostring(fehler)) end
+  local mailHost = "mail." .. domain
+  local okHost, fHost = ip.dnsEintragen(mailHost)
+  local okMx, fMx = ip.dnsEintragen(domain, "MX", { pref = 10, host = mailHost })
+  ip.dnsEintragen(domain) -- optionaler A-Fallback, falls nicht von Webserver belegt
+  if okHost and okMx then
+    print("Im DNS eingetragen: " .. domain .. " MX 10 -> " .. mailHost)
+  else
+    printError("DNS: " .. tostring(fHost or fMx))
+  end
   ip.prozess(zustellerLoop, "zusteller")
   local l25, l110 = ip.tcpLausche(25), ip.tcpLausche(110)
   ip.prozess(function()

@@ -18,6 +18,10 @@
 local args = { ... }
 local KONFIG = "/.desktop.cfg"
 
+if not package.path:find("/Apps/?.lua", 1, true) then
+  package.path = package.path .. ";/Apps/?.lua;/Apps/?/init.lua"
+end
+
 -- ================= Bildschirm =================
 local native = term.current()
 local monitorName
@@ -45,10 +49,21 @@ if fs.exists(KONFIG) then
   end
 end
 
+local adMod, smbMod, scMod = nil, nil, nil
+
 local function speichereKonfig()
   local f = fs.open(KONFIG, "w")
   f.write(textutils.serialize(cfg))
   f.close()
+  if adMod and smbMod and adMod.isLoggedIn() and (adMod.getGPO().roamingProfile) then
+    local uid = adMod.getSession().user.uid
+    pcall(function()
+      local dir = "/net/profiles/" .. uid
+      if not fs.exists(dir) then fs.makeDir(dir) end
+      local pf = fs.open(dir .. "/desktop.cfg", "w")
+      if pf then pf.write(textutils.serialize(cfg)); pf.close() end
+    end)
+  end
 end
 
 local C = {
@@ -92,30 +107,51 @@ local function findeApp(datei)
   end
 end
 
+local function istErlaubt(name)
+  if not adMod or not adMod.isLoggedIn() or adMod.isAdmin() then return true end
+  local ld = (adMod.getGPO().lockdown) or {}
+  if name == "Terminal" and ld.disableShell then return false end
+  if name == "Lua" and ld.disableLua then return false end
+  if type(ld.allowedApps) == "table" then
+    for _, a in ipairs(ld.allowedApps) do
+      if a == name then return true end
+    end
+    return false
+  end
+  return true
+end
+
 local function programmListe()
-  local liste = {
-    { name = "Terminal", farbe = colors.black, programm = "" },
-    { name = "Dateien", farbe = colors.yellow, intern = "dateien" },
-  }
+  local liste = {}
+  if istErlaubt("Terminal") then
+    liste[#liste + 1] = { name = "Terminal", farbe = colors.black, programm = "" }
+  end
+  if istErlaubt("Dateien") then
+    liste[#liste + 1] = { name = "Dateien", farbe = colors.yellow, intern = "dateien" }
+  end
   local bekannt = {
     { "office.lua", "Office", colors.blue },
     { "browser.lua", "Browser", colors.orange },
     { "mail.lua", "Mail", colors.purple },
+    { "ai_chat.lua", "AI-Chat", colors.cyan },
+    { "ad_admin.lua", "AD-Admin", colors.red },
     { "netzwerk.lua", "Netzwerk", colors.green },
     { "netzassistent.lua", "Netz-Assistent", colors.lime },
   }
   for _, b in ipairs(bekannt) do
     local pfad = findeApp(b[1])
-    if pfad then
+    if pfad and istErlaubt(b[2]) then
       liste[#liste + 1] = { name = b[2], farbe = b[3], programm = pfad }
     end
   end
-  if fs.isDir(APPS) then
+  if fs.isDir(APPS) and istErlaubt("Apps") then
     liste[#liste + 1] = { name = "Apps", farbe = colors.brown, intern = "apps" }
   end
-  liste[#liste + 1] = { name = "Lua", farbe = colors.lightBlue, programm = "lua" }
+  if istErlaubt("Lua") then
+    liste[#liste + 1] = { name = "Lua", farbe = colors.lightBlue, programm = "lua" }
+  end
   for _, p in ipairs(cfg.programme or {}) do
-    if p.name and p.pfad then
+    if p.name and p.pfad and istErlaubt(p.name) then
       liste[#liste + 1] = { name = p.name, farbe = p.farbe or colors.white, programm = p.pfad }
     end
   end
@@ -127,15 +163,23 @@ local function startEintrag(e)
   else starteProgramm(e.name, e.programm) end
 end
 
+local adSperren -- weiter unten definiert
+
 local function menueEintraege()
   local liste = {}
   for _, p in ipairs(programmListe()) do
     liste[#liste + 1] = { text = p.name, aktion = function() startEintrag(p) end }
   end
   liste[#liste + 1] = { trenner = true }
-  liste[#liste + 1] = { text = "Ausfuehren...", aktion = function() starteFunktion("Ausfuehren", eingebaut.ausfuehren, true, 30, 4) end }
+  local ld = (adMod and adMod.isLoggedIn() and not adMod.isAdmin() and adMod.getGPO().lockdown) or {}
+  if not ld.disableRun then
+    liste[#liste + 1] = { text = "Ausfuehren...", aktion = function() starteFunktion("Ausfuehren", eingebaut.ausfuehren, true, 30, 4) end }
+  end
   liste[#liste + 1] = { text = "Einstellungen", aktion = function() starteFunktion("Einstellungen", eingebaut.einstellungen, true, 30, 10) end }
   liste[#liste + 1] = { trenner = true }
+  if adMod then
+    liste[#liste + 1] = { text = "Sperren / Abmelden", aktion = function() if adSperren then adSperren() end end }
+  end
   liste[#liste + 1] = { text = "Neu starten", aktion = function() os.reboot() end }
   liste[#liste + 1] = { text = "Herunterfahren", aktion = function() os.shutdown() end }
   liste[#liste + 1] = { text = "Desktop beenden", aktion = function() laeuft = false end }
@@ -260,10 +304,17 @@ starteProgramm = function(titel, programm, ...)
     term.setTextColor(colors.white)
     term.clear()
     term.setCursorPos(1, 1)
+    local env = {}
+    if adMod and adMod.isLoggedIn() and not adMod.isAdmin() then
+      local ld = adMod.getGPO().lockdown or {}
+      if ld.disableTerminate then
+        env.os = setmetatable({ pullEventRaw = os.pullEvent }, { __index = os })
+      end
+    end
     if programm == "" then
-      os.run({}, "/rom/programs/shell.lua")
+      os.run(env, "/rom/programs/shell.lua")
     else
-      os.run({}, "/rom/programs/shell.lua", programm, table.unpack(zusatz))
+      os.run(env, "/rom/programs/shell.lua", programm, table.unpack(zusatz))
     end
   end, programm == "")
 end
@@ -321,6 +372,9 @@ local function zeichneTaskleiste()
     uhr = " " .. (netz.meineIp() or "kein Netz") .. " |" .. uhr
   elseif netzFehler then
     uhr = " Netzfehler |" .. uhr
+  end
+  if adMod and adMod.isLoggedIn() then
+    uhr = " [" .. adMod.getSession().user.uid .. "] |" .. uhr
   end
   local x = 9
   local f = fokus()
@@ -642,6 +696,202 @@ local function netzStarten()
   starteDienst("dhcp", function() modul.dhcpWennNoetig() end)
 end
 
+local function wendeGpoAn()
+  if not adMod or not adMod.isLoggedIn() then return end
+  local gpo = adMod.getGPO()
+  local s = adMod.getSession()
+  if shell and type(gpo.pathExtra) == "table" then
+    local p = shell.path()
+    for _, extra in ipairs(gpo.pathExtra) do
+      if not (":" .. p .. ":"):find(":" .. extra .. ":", 1, true) then
+        p = p .. ":" .. extra
+      end
+    end
+    shell.setPath(p)
+  end
+  if smbMod and gpo.roamingProfile and s and s.user then
+    pcall(function()
+      local pf = "/net/profiles/" .. s.user.uid .. "/desktop.cfg"
+      if fs.exists(pf) then
+        local f = fs.open(pf, "r")
+        local t = textutils.unserialize(f.readAll() or "")
+        f.close()
+        if type(t) == "table" then
+          for k, v in pairs(t) do cfg[k] = v end
+        end
+      end
+    end)
+  end
+end
+
+-- Modaler Login-/Lock-/UAC-Dialog, der Hintergrunddienste (ipstack) weiterpumpt
+local function adDialog(titel, nurPruefen, grund)
+  if not adMod then return true end
+  local co = coroutine.create(function()
+    local fehler = nil
+    local erzwingePasswort = false
+    while true do
+      term.setBackgroundColor(colors.blue)
+      term.clear()
+      local bw = math.min(W - 4, 38)
+      local bx = math.floor((W - bw) / 2) + 1
+      local by = math.max(2, math.floor((H - 10) / 2))
+      for y = by, by + 9 do
+        term.setCursorPos(bx, y)
+        term.setBackgroundColor(y == by and colors.gray or colors.white)
+        term.setTextColor(y == by and colors.white or colors.black)
+        term.write(y == by and (" " .. titel .. string.rep(" ", bw)):sub(1, bw) or string.rep(" ", bw))
+      end
+      term.setBackgroundColor(colors.white)
+      term.setTextColor(colors.black)
+      if grund then
+        term.setCursorPos(bx + 2, by + 2)
+        term.write(tostring(grund):sub(1, bw - 4))
+      end
+      if fehler then
+        term.setCursorPos(bx + 2, by + 8)
+        term.setTextColor(colors.red)
+        term.write(tostring(fehler):sub(1, bw - 4))
+        term.setTextColor(colors.black)
+      end
+
+      local cards = (scMod and not erzwingePasswort) and scMod.findCards() or {}
+      if #cards > 0 then
+        local c = cards[1]
+        term.setCursorPos(bx + 2, by + 3)
+        term.write(("Smartcard: " .. c.card.uid .. " (#" .. c.diskId .. ")"):sub(1, bw - 4))
+        term.setCursorPos(bx + 2, by + 5)
+        term.write("PIN: ")
+        term.setBackgroundColor(colors.lightGray)
+        term.write(string.rep(" ", bw - 9))
+        term.setCursorPos(bx + 7, by + 5)
+        term.setCursorBlink(true)
+        local pin = read("*")
+        term.setCursorBlink(false)
+        if pin == "" and nurPruefen then return false end
+        if pin ~= "" then
+          local secret, uerr = scMod.unlockCard(c, pin)
+          if not secret then
+            fehler = uerr
+          else
+            local ok, lerr
+            if nurPruefen then
+              ok, lerr = adMod.verifySmartcard(c.card.uid, c.diskId, secret)
+            else
+              ok, lerr = adMod.loginSmartcard(c.card.uid, c.diskId, secret, c.side)
+            end
+            if ok then return true end
+            fehler = lerr
+          end
+        else
+          erzwingePasswort = true
+        end
+      else
+        term.setCursorPos(bx + 2, by + 3)
+        term.write("Benutzer: ")
+        term.setBackgroundColor(colors.lightGray)
+        term.write(string.rep(" ", bw - 14))
+        term.setCursorPos(bx + 12, by + 3)
+        term.setCursorBlink(true)
+        local defUid = nurPruefen and adMod.isLoggedIn() and adMod.getSession().user.uid or nil
+        local uid = read(nil, nil, nil, defUid)
+        term.setCursorBlink(false)
+        if nurPruefen and (uid == "" or not uid) then return false end
+
+        term.setBackgroundColor(colors.white)
+        term.setCursorPos(bx + 2, by + 5)
+        term.write("Passwort: ")
+        term.setBackgroundColor(colors.lightGray)
+        term.write(string.rep(" ", bw - 14))
+        term.setCursorPos(bx + 12, by + 5)
+        term.setCursorBlink(true)
+        local pw = read("*")
+        term.setCursorBlink(false)
+
+        local ok, lerr
+        if nurPruefen then
+          ok, lerr = adMod.verifyPassword(uid, pw)
+        else
+          ok, lerr = adMod.login(uid, pw)
+        end
+        if ok then return true end
+        fehler = lerr
+        erzwingePasswort = false
+      end
+    end
+  end)
+
+  local vorher = term.redirect(native)
+  local okC, filter = coroutine.resume(co)
+  while okC and coroutine.status(co) ~= "dead" do
+    local e = table.pack(os.pullEventRaw())
+    local typ = e[1]
+    for _, d in ipairs(dienste) do
+      if typ ~= "key" and typ ~= "char" and typ ~= "key_up" and typ ~= "paste"
+        and typ:sub(1, 6) ~= "mouse_" then
+        fortsetzenDienst(d, e)
+      end
+    end
+    if not filter or typ == filter or typ == "terminate" then
+      okC, filter = coroutine.resume(co, table.unpack(e, 1, e.n))
+    end
+  end
+  term.redirect(vorher)
+  neuZeichnen = true
+  return okC and filter == true
+end
+
+adSperren = function()
+  if not adMod then return end
+  if smbMod then pcall(smbMod.releaseAllLocks) end
+  adMod.logout()
+  adDialog("Desktop gesperrt", false, "Bitte neu anmelden")
+  wendeGpoAn()
+  neuZeichnen = true
+end
+
+_G.__ad_sudo = function(grund)
+  if not adMod then return true end
+  return adDialog("UAC / Berechtigung", true, grund or "Aktion bestaetigen")
+end
+
+local function enterpriseStarten()
+  if not netz then return end
+  local adPfad = findeApp("ad_client.lua")
+  if not adPfad or not fs.exists("/etc/ad.cfg") then return end
+  local okA, adM = pcall(dofile, adPfad)
+  if not okA or type(adM) ~= "table" then return end
+  adMod = adM
+
+  local scPfad = findeApp("smartcard.lua")
+  if scPfad then
+    local okS, scM = pcall(dofile, scPfad)
+    if okS and type(scM) == "table" then scMod = scM end
+  end
+
+  local smbPfad = findeApp("smb_client.lua")
+  if smbPfad then
+    local okM, smbM = pcall(dofile, smbPfad)
+    if okM and type(smbM) == "table" then
+      smbMod = smbM
+      starteDienst("smb", smbMod.daemon)
+    end
+  end
+
+  -- Auf DHCP warten (max 3s), falls noch keine IP vorhanden
+  if netz.cfg and netz.cfg.dhcp and not netz.meineIp() then
+    local t = os.startTimer(3)
+    while not netz.meineIp() do
+      local e = table.pack(os.pullEventRaw())
+      for _, d in ipairs(dienste) do fortsetzenDienst(d, e) end
+      if e[1] == "timer" and e[2] == t then break end
+    end
+  end
+
+  adDialog("Enterprise Login", false, "Anmeldung an " .. adMod.ladeCfg().domain)
+  wendeGpoAn()
+end
+
 -- ================= Eingaben verteilen =================
 local function anAlle(e)
   for _, d in ipairs(dienste) do fortsetzenDienst(d, e) end
@@ -847,8 +1097,19 @@ local function hauptschleife()
         if f then fortsetzen(f, e) end
       end
     elseif typ == "terminate" then
-      local f = fokus()
-      if f then fortsetzen(f, e) end
+      local ld = (adMod and adMod.isLoggedIn() and not adMod.isAdmin() and adMod.getGPO().lockdown) or {}
+      if not ld.disableTerminate then
+        local f = fokus()
+        if f then fortsetzen(f, e) end
+      end
+    elseif typ == "disk_eject" then
+      anAlle(e)
+      if adMod and adMod.isLoggedIn() then
+        local s = adMod.getSession()
+        if s and s.authMode == "smartcard" and e[2] == s.diskSide then
+          adSperren()
+        end
+      end
     elseif typ == "timer" and e[2] == uhrTimer then
       uhrTimer = os.startTimer(1)
       if not menueOffen then
@@ -885,6 +1146,7 @@ local function hauptschleife()
 end
 
 netzStarten()
+enterpriseStarten()
 local ok, fehler = pcall(hauptschleife)
 if netz then netz.dienstStoppen() end
 term.redirect(native)

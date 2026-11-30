@@ -1,0 +1,101 @@
+-- ent_proto.lua - Gemeinsames NDJSON-Framing, SRV-Discovery & Konfigurations-Helfer
+--
+-- Wird von allen Enterprise-Clients und -Servern ueber ipstack.lua genutzt.
+
+if not package.path:find("/Apps/?.lua", 1, true) then
+  package.path = package.path .. ";/Apps/?.lua;/Apps/?/init.lua"
+end
+
+local P = {}
+
+local nextId = 0
+function P.nextReqId()
+  nextId = nextId + 1
+  return nextId
+end
+
+function P.ladeCfg(pfad, vorgabe)
+  local cfg = {}
+  if type(vorgabe) == "table" then
+    for k, v in pairs(vorgabe) do cfg[k] = v end
+  end
+  if fs.exists(pfad) then
+    local f = fs.open(pfad, "r")
+    local t = textutils.unserialize(f.readAll() or "")
+    f.close()
+    if type(t) == "table" then
+      for k, v in pairs(t) do cfg[k] = v end
+    end
+  end
+  return cfg
+end
+
+function P.speichereCfg(pfad, cfg)
+  local dir = fs.getDir(pfad)
+  if dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
+  local f = fs.open(pfad, "w")
+  f.write(textutils.serialize(cfg))
+  f.close()
+end
+
+function P.sendMsg(sock, tbl)
+  if not sock or not sock:offen() then return false, "Verbindung geschlossen" end
+  local ok, json = pcall(textutils.serializeJSON, tbl)
+  if not ok or type(json) ~= "string" then
+    return false, "JSON-Serialisierung fehlgeschlagen"
+  end
+  json = json:gsub("[\r\n]", "")
+  return sock:senden(json .. "\n")
+end
+
+function P.recvMsg(sock, timeout)
+  if not sock then return nil, "Kein Socket" end
+  local zeile = sock:zeile(timeout or 15)
+  if not zeile then return nil, "Zeitueberschreitung oder Verbindung getrennt" end
+  local ok, tbl = pcall(textutils.unserializeJSON, zeile)
+  if not ok or type(tbl) ~= "table" then
+    return nil, "Ungueltiges JSON"
+  end
+  return tbl
+end
+
+function P.resolveService(ip, srvName, fallbackHost, fallbackPort)
+  if ip.aufloesen and srvName then
+    local srv = ip.aufloesen(srvName, "SRV")
+    if type(srv) == "table" and #srv > 0 then
+      local e = srv[1]
+      local host = e.ip or e.target
+      if host then return host, tonumber(e.port) or fallbackPort end
+    end
+  end
+  return fallbackHost, fallbackPort
+end
+
+function P.rpcCall(ip, host, port, req, timeout)
+  req.id = req.id or P.nextReqId()
+  local sock, err = ip.tcpVerbinde(host, port, timeout or 8)
+  if not sock then return nil, err or "Verbindung fehlgeschlagen" end
+  local ok, sErr = P.sendMsg(sock, req)
+  if not ok then
+    sock:schliessen()
+    return nil, sErr
+  end
+  local resp, rErr = P.recvMsg(sock, timeout or 15)
+  sock:schliessen()
+  if not resp then return nil, rErr end
+  return resp
+end
+
+function P.errResp(id, code, err)
+  return { id = id, ok = false, code = code or "ERR_INTERNAL", err = err or "Fehler" }
+end
+
+function P.okResp(id, extra)
+  local r = { id = id, ok = true }
+  if type(extra) == "table" then
+    for k, v in pairs(extra) do r[k] = v end
+  end
+  return r
+end
+
+return P
