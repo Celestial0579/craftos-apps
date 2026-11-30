@@ -13,6 +13,7 @@ local K = {}
 K.MIN_SPRIT   = 300
 K.TANK_ZIEL   = 1500
 K.GPS_TIMEOUT = 2
+K.SCAN_MAX    = 8      -- groesste Sensor-Reichweite (bis 8 kostet der Scan nichts)
 -- Der Environment Detector liefert Koordinaten relativ zur Turtle.
 -- Ist die Turtle immer einen Block daneben, hier 0.5 eintragen.
 K.KOORD_VERSATZ = 0
@@ -179,9 +180,11 @@ end
 function K.scanne(reichweite)
   local seite = K.ruesteAus("umwelt")
   if not seite then return nil, "Kein Environment Detector angelegt" end
+  -- Bis Reichweite 8 ist der Scan kostenlos; darueber verlangt Advanced
+  -- Peripherals so viel Sprit, dass er praktisch immer scheitert.
+  reichweite = math.min(reichweite, K.SCAN_MAX)
   local ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
   if ok and type(daten) ~= "table" and tostring(fehler):lower():find("fuel") then
-    -- Advanced Peripherals zieht fuer jeden Scan Sprit von der Turtle ab
     K.tanken(K.TANK_ZIEL)
     ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
   end
