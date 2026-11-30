@@ -8,7 +8,8 @@
 --   update             - neue und geaenderte Apps laden, entfernte loeschen
 --   update test        - nur anzeigen, was sich aendern wuerde
 --   update auto an     - bei jedem Start des Computers automatisch abgleichen
---   update auto aus    - wieder abschalten
+--                        (ist nach dem ersten Abgleich von selbst an)
+--   update auto aus    - abschalten (bleibt dann aus)
 --   update aufraeumen  - alte Kopien im Hauptverzeichnis (von install) loeschen
 --
 -- Was der Updater tut:
@@ -26,6 +27,7 @@ local ZIEL   = "/Apps"
 local STAND  = fs.combine(ZIEL, ".update_stand")
 local PFAD_START = "/startup/00_apps.lua"
 local AUTO_START = "/startup/01_update.lua"
+local AUTO_AUS   = fs.combine(ZIEL, ".update_auto_aus")
 
 local args = { ... }
 local befehl = args[1]
@@ -74,8 +76,10 @@ if befehl == "auto" then
   pfadEinrichten()
   if args[2] == "aus" then
     if fs.exists(AUTO_START) then fs.delete(AUTO_START) end
+    schreibe(AUTO_AUS, "aus\n")              -- merken: nicht wieder von selbst einschalten
     print("Automatischer Abgleich beim Start: aus")
   else
+    if fs.exists(AUTO_AUS) then fs.delete(AUTO_AUS) end
     schreibe(AUTO_START, 'shell.run("/Apps/update.lua", "leise")\n')
     print("Automatischer Abgleich beim Start: an")
   end
@@ -191,6 +195,12 @@ for _, pfad in ipairs(loeschen) do
 end
 speichere(STAND, stand)
 pfadEinrichten()
+
+-- Standard: Autostart einschalten, ausser er wurde bewusst abgeschaltet
+if not fs.exists(AUTO_START) and not fs.exists(AUTO_AUS) then
+  schreibe(AUTO_START, 'shell.run("/Apps/update.lua", "leise")\n')
+  sag("Automatischer Abgleich beim Start eingeschaltet (abschalten: update auto aus).")
+end
 
 if ok + #loeschen > 0 or not leise then
   print("Update " .. commit.sha:sub(1, 7) .. ": " .. ok .. " geladen, " .. #loeschen .. " entfernt"
