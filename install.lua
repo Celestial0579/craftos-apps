@@ -1,25 +1,19 @@
--- install.lua - Uebergang: installiert jetzt alles ueber den Updater
+-- install.lua - holt den Updater nach /Apps und installiert Pakete
 --
--- Frueher hat "install <paket>" einzelne Programme ins aktuelle Verzeichnis
--- geladen. Jetzt gibt es nur noch den Updater: er haelt /Apps mit dem Repo
--- gleich (nur Geaendertes laden, Entferntes loeschen, Suchpfad einrichten).
+--   install                - Updater holen; beim ersten Start fragt er nach Paketen
+--   install holz bergbau   - Updater holen und diese Pakete installieren
+--   install alles          - alles
 --
---   install            - holt update.lua nach /Apps und startet es
---   (Paketnamen wie "install holz" werden ignoriert - es kommt immer alles)
---
--- Danach reicht ueberall:  update
+-- Danach reicht ueberall:  update   (Pakete: update liste)
 
-local QUELLE = "https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/update.lua"
+local QUELLE = "https://raw.githubusercontent.com/Celestial0579/craftos-apps/main/update.lua"
 local ZIEL = "/Apps/update.lua"
+local args = { ... }
 
 if not http then
   printError("HTTP ist in diesem Spiel/Server abgeschaltet - Installation nicht moeglich.")
   print("Ohne HTTP: die .lua-Dateien ins Fenster des Computers ziehen.")
   return
-end
-
-if ... then
-  print("Hinweis: Pakete gibt es nicht mehr - der Updater installiert alles nach /Apps.")
 end
 
 write("Lade den Updater ... ")
@@ -36,9 +30,12 @@ f.write(inhalt)
 f.close()
 print("ok")
 
-shell.run(ZIEL)
+if #args > 0 then
+  shell.run(ZIEL, "installiere", table.unpack(args))
+else
+  shell.run(ZIEL)
+end
 
--- alte Kopien von frueheren "install"-Aufrufen im Hauptverzeichnis?
 print("")
-print("Kuenftig reicht ueberall:  update")
+print("Kuenftig reicht ueberall:  update   (Pakete: update liste)")
 print("Alte Kopien im Hauptverzeichnis entfernt:  update aufraeumen")

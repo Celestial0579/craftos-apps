@@ -1,26 +1,38 @@
-# cc-turtles
+# craftos-apps
 
 Programme für CC: Tweaked (CraftOS 1.9) und Advanced Peripherals, geschrieben
 für das Modpack FTB Evolution (Minecraft 1.21.1, NeoForge).
 
 ## Installieren im Spiel
 
-Der Updater hält den Ordner `/Apps` mit dem Repo gleich:
+Der Updater hält die gewählten Pakete in `/Apps` aktuell:
 
 ```
-wget https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/update.lua /Apps/update.lua
+wget https://raw.githubusercontent.com/Celestial0579/craftos-apps/main/update.lua /Apps/update.lua
 /Apps/update
 ```
 
-Danach genügt überall `update`. Er lädt neue und geänderte Apps, löscht
-Apps, die es im Repo nicht mehr gibt (nur selbst installierte, eigene
-Programme in `/Apps` bleiben), und trägt `/Apps` in den Suchpfad ein.
-`update test` zeigt nur an. Nach dem ersten Abgleich gleicht er bei jedem
-Start automatisch ab (`update auto aus` schaltet das ab),
-`update aufraeumen` entfernt alte Kopien aus dem Hauptverzeichnis.
+Beim ersten Start fragt er, welche Pakete dieses Gerät braucht, und schlägt
+passende vor (Turtle, Computer, erweiterter Computer). Geladen werden nur
+diese Pakete samt Abhängigkeiten – nicht das ganze Repo. Danach genügt
+überall `update`; beim Start gleicht er automatisch ab (`update auto aus`
+schaltet das ab).
 
-`install` aus früheren Anleitungen gibt es nur noch als Übergang: es holt
-den Updater und startet ihn (Paketnamen werden ignoriert, es kommt alles).
+| Befehl | Wirkung |
+|---|---|
+| `update liste` | alle Pakete, `[x]` = installiert |
+| `update installiere holz bergbau` | Pakete dazunehmen |
+| `update entferne holz` | Paket entfernen |
+| `update installiere alles` | alles |
+| `update test` | nur anzeigen, was sich ändern würde |
+| `update aufraeumen` | alte Kopien im Hauptverzeichnis löschen |
+
+Kurzform für neue Geräte: `wget …/install.lua install`, dann
+`install holz` (holt den Updater und installiert das Paket).
+
+Die Pakete stehen in `pakete.lua`. **Jede neue `.lua`-Datei muss dort in
+einem Paket eingetragen werden**, sonst liefert der Updater sie nicht aus
+(`update test` zeigt fehlende Einträge).
 
 Ohne HTTP (manche Server schalten es ab): die `.lua`-Dateien einfach ins
 Fenster der Turtle bzw. des Computers ziehen.

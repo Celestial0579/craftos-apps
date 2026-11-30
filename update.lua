@@ -1,30 +1,31 @@
--- update.lua - gleicht /Apps mit dem GitHub-Repo cc-turtles ab
+-- update.lua - haelt die gewaehlten Apps in /Apps aktuell (Repo craftos-apps)
 --
 -- Einmal holen:
---   wget https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/update.lua /Apps/update.lua
+--   wget https://raw.githubusercontent.com/Celestial0579/craftos-apps/main/update.lua /Apps/update.lua
 --   /Apps/update
 -- Danach reicht ueberall:  update
 --
---   update             - neue und geaenderte Apps laden, entfernte loeschen
---   update test        - nur anzeigen, was sich aendern wuerde
---   update auto an     - bei jedem Start des Computers automatisch abgleichen
---                        (ist nach dem ersten Abgleich von selbst an)
---   update auto aus    - abschalten (bleibt dann aus)
---   update aufraeumen  - alte Kopien im Hauptverzeichnis (von install) loeschen
+--   update                    - gewaehlte Pakete abgleichen
+--   update liste              - alle Pakete anzeigen (x = installiert)
+--   update installiere <p..>  - Pakete dazunehmen (Abhaengigkeiten kommen mit)
+--   update entferne <p..>     - Pakete wieder entfernen
+--   update installiere alles  - alles
+--   update test               - nur anzeigen, was sich aendern wuerde
+--   update auto an|aus        - beim Start automatisch abgleichen (Standard: an)
+--   update aufraeumen         - alte Kopien im Hauptverzeichnis loeschen
 --
--- Was der Updater tut:
---   * holt den aktuellen Stand des Repos (eine feste Version, kein Cache-Salat)
---   * laedt nur Dateien, die neu sind oder sich geaendert haben
---   * loescht nur Dateien, die er selbst installiert hat und die es im Repo
---     nicht mehr gibt - deine eigenen Programme in /Apps fasst er nie an
---   * traegt /Apps in den Suchpfad der Shell ein (Programme ueberall startbar)
--- Einstellungen und Spielstaende der Apps (holz_home, /etc/netz.cfg ...)
--- liegen ausserhalb von /Apps und bleiben unberuehrt.
+-- Beim ersten Start fragt der Updater, welche Pakete dieser Computer bzw.
+-- diese Turtle braucht, und schlaegt passende vor. Geladen werden nur die
+-- gewaehlten Pakete samt ihren Abhaengigkeiten (Paketliste: pakete.lua im
+-- Repo). Er loescht nur Dateien, die er selbst installiert hat - eigene
+-- Programme in /Apps bleiben. Einstellungen und Spielstaende liegen
+-- ausserhalb von /Apps und bleiben unberuehrt.
 
-local REPO   = "Celestial0579/cc-turtles"
+local REPO   = "Celestial0579/craftos-apps"
 local ZWEIG  = "main"
 local ZIEL   = "/Apps"
 local STAND  = fs.combine(ZIEL, ".update_stand")
+local AUSWAHL = fs.combine(ZIEL, ".update_pakete")
 local PFAD_START = "/startup/00_apps.lua"
 local AUTO_START = "/startup/01_update.lua"
 local AUTO_AUS   = fs.combine(ZIEL, ".update_auto_aus")
@@ -58,11 +59,11 @@ end
 ]]
 
 local function pfadEinrichten()
-  if not fs.exists("/startup") then fs.makeDir("/startup") end
   if fs.exists("/startup") and not fs.isDir("/startup") then
     printError("/startup ist eine Datei - bitte nach /startup/start.lua verschieben.")
     return
   end
+  if not fs.exists("/startup") then fs.makeDir("/startup") end
   if not fs.exists(PFAD_START) then
     schreibe(PFAD_START, PFAD_SKRIPT)
     sag("Suchpfad eingerichtet: Programme aus /Apps sind ueberall startbar.")
@@ -76,7 +77,7 @@ if befehl == "auto" then
   pfadEinrichten()
   if args[2] == "aus" then
     if fs.exists(AUTO_START) then fs.delete(AUTO_START) end
-    schreibe(AUTO_AUS, "aus\n")              -- merken: nicht wieder von selbst einschalten
+    schreibe(AUTO_AUS, "aus\n")
     print("Automatischer Abgleich beim Start: aus")
   else
     if fs.exists(AUTO_AUS) then fs.delete(AUTO_AUS) end
@@ -92,7 +93,7 @@ if not http then
   return
 end
 
-local KOPF = { ["User-Agent"] = "cc-turtles-update" }
+local KOPF = { ["User-Agent"] = "craftos-apps-update" }
 
 local function holeText(url)
   local r, fehler, antwort = http.get(url, KOPF)
@@ -114,11 +115,10 @@ local function holeJson(url)
   return daten
 end
 
--- aktueller Commit, damit alle Dateien vom selben Stand kommen
 local commit, fehler = holeJson("https://api.github.com/repos/" .. REPO .. "/commits/" .. ZWEIG)
 if not commit or not commit.sha then
   printError("GitHub nicht erreichbar: " .. tostring(fehler))
-  printError("(Ohne Anmeldung erlaubt GitHub 60 Abfragen pro Stunde.)")
+  printError("(Ohne Anmeldung erlaubt GitHub 60 Abfragen pro Stunde und Server.)")
   return
 end
 local baum
@@ -127,21 +127,144 @@ if not baum or not baum.tree then
   printError("Dateiliste nicht lesbar: " .. tostring(fehler))
   return
 end
-
 local remote = {}       -- Pfad -> Blob-SHA
 for _, e in ipairs(baum.tree) do
   if e.type == "blob" and e.path:match("%.lua$") then remote[e.path] = e.sha end
 end
 
--- ================= Abgleich =================
+local function rohUrl(pfad)
+  return "https://raw.githubusercontent.com/" .. REPO .. "/" .. commit.sha .. "/" .. pfad
+end
+
+-- Paketliste aus dem Repo (vom selben Stand)
+local pakete
+do
+  local text, f = holeText(rohUrl("pakete.lua"))
+  if not text then printError("Paketliste nicht ladbar: " .. tostring(f)); return end
+  local fn = load(text, "=pakete", "t", {})
+  local ok, t = pcall(fn or error)
+  if not ok or type(t) ~= "table" then printError("Paketliste fehlerhaft."); return end
+  pakete = t
+end
+
+local function sichtbarePakete()
+  local namen = {}
+  for n, p in pairs(pakete) do if not p.intern then namen[#namen + 1] = n end end
+  table.sort(namen)
+  return namen
+end
+
+-- ================= Auswahl =================
 if not fs.exists(ZIEL) then fs.makeDir(ZIEL) end
 local stand = lade(STAND) or {}
+local auswahl = lade(AUSWAHL)
+
+local function geraet()
+  if turtle then return "turtle" end
+  if term.isColor() then return "erweitert" end
+  return "computer"
+end
+
+local function vorschlag()
+  local g, t = geraet(), {}
+  for _, n in ipairs(sichtbarePakete()) do
+    local pg = pakete[n].geraet
+    if pg == g or (g == "erweitert" and pg == "computer") then t[#t + 1] = n end
+  end
+  return t
+end
+
+local function ersteAuswahl()
+  -- Umstieg vom alten Updater (alles installiert): behalten, was da ist
+  if next(stand) then
+    local t = {}
+    for _, n in ipairs(sichtbarePakete()) do
+      for _, d in ipairs(pakete[n].dateien) do
+        if fs.exists(fs.combine(ZIEL, d)) then t[#t + 1] = n; break end
+      end
+    end
+    print("Umstellung auf Pakete: behalte " .. #t .. " Pakete (update liste / update entferne ...).")
+    return t
+  end
+  if leise then return {} end
+  local namen = sichtbarePakete()
+  local vor = vorschlag()
+  local istVor = {}
+  for _, n in ipairs(vor) do istVor[n] = true end
+  print("Welche Pakete braucht " .. (turtle and "diese Turtle" or "dieser Computer") .. "?")
+  for i, n in ipairs(namen) do
+    print(string.format("%2d %s %-13s %s", i, istVor[n] and "*" or " ", n, pakete[n].text or ""))
+  end
+  print("Nummern mit Leerzeichen, Enter = Vorschlag (*), 'alle' = alles:")
+  write("> ")
+  local eingabe = read()
+  if eingabe == "" then return vor end
+  if eingabe:lower() == "alle" then return namen end
+  local t = {}
+  for z in eingabe:gmatch("%d+") do
+    local n = namen[tonumber(z)]
+    if n then t[#t + 1] = n end
+  end
+  return t
+end
+
+local function enthaelt(liste, x)
+  for _, y in ipairs(liste) do if y == x then return true end end
+  return false
+end
+
+if not auswahl then
+  auswahl = ersteAuswahl()
+  speichere(AUSWAHL, auswahl)
+end
+
+if befehl == "installiere" or befehl == "entferne" then
+  local namen = {}
+  for i = 2, #args do namen[#namen + 1] = args[i]:lower() end
+  if namen[1] == "alles" or namen[1] == "alle" then namen = sichtbarePakete() end
+  for _, n in ipairs(namen) do
+    if not pakete[n] or pakete[n].intern then
+      printError("Unbekanntes Paket: " .. n .. " (siehe update liste)")
+    elseif befehl == "installiere" and not enthaelt(auswahl, n) then
+      auswahl[#auswahl + 1] = n
+    elseif befehl == "entferne" then
+      for i = #auswahl, 1, -1 do if auswahl[i] == n then table.remove(auswahl, i) end end
+    end
+  end
+  speichere(AUSWAHL, auswahl)
+end
+
+if befehl == "liste" then
+  for _, n in ipairs(sichtbarePakete()) do
+    print((enthaelt(auswahl, n) and "[x] " or "[ ] ") .. n .. " - " .. (pakete[n].text or ""))
+  end
+  print("Dazunehmen: update installiere <paket>, entfernen: update entferne <paket>")
+  return
+end
+
+-- Pakete samt Abhaengigkeiten aufloesen -> Dateien
+local gewollt = {}
+do
+  local gesehen = {}
+  local function nimm(n)
+    if gesehen[n] or not pakete[n] then return end
+    gesehen[n] = true
+    for _, d in ipairs(pakete[n].dateien or {}) do gewollt[d] = true end
+    for _, b in ipairs(pakete[n].braucht or {}) do nimm(b) end
+  end
+  nimm("basis")
+  for _, n in ipairs(auswahl) do nimm(n) end
+end
+
+-- ================= Abgleich =================
 local laden, loeschen = {}, {}
-for pfad, sha in pairs(remote) do
-  if stand[pfad] ~= sha or not fs.exists(fs.combine(ZIEL, pfad)) then laden[#laden + 1] = pfad end
+for pfad in pairs(gewollt) do
+  if remote[pfad] and (stand[pfad] ~= remote[pfad] or not fs.exists(fs.combine(ZIEL, pfad))) then
+    laden[#laden + 1] = pfad
+  end
 end
 for pfad in pairs(stand) do
-  if not remote[pfad] then loeschen[#loeschen + 1] = pfad end
+  if not gewollt[pfad] or not remote[pfad] then loeschen[#loeschen + 1] = pfad end
 end
 table.sort(laden)
 table.sort(loeschen)
@@ -163,17 +286,24 @@ if befehl == "aufraeumen" then
 end
 
 if befehl == "test" then
-  print("Stand im Repo: " .. commit.sha:sub(1, 7))
+  print("Stand im Repo: " .. commit.sha:sub(1, 7) .. ", Pakete: " .. table.concat(auswahl, ", "))
   for _, p in ipairs(laden) do print((stand[p] and "  geaendert: " or "  neu:       ") .. p) end
   for _, p in ipairs(loeschen) do print("  entfernt:  " .. p) end
   if #laden + #loeschen == 0 then print("Alles aktuell.") end
+  for pfad in pairs(remote) do
+    local drin = pfad == "pakete.lua"
+    for _, p in pairs(pakete) do
+      for _, d in ipairs(p.dateien or {}) do if d == pfad then drin = true end end
+    end
+    if not drin then print("  (nicht in pakete.lua: " .. pfad .. ")") end
+  end
   return
 end
 
 local ok, fehlgeschlagen = 0, 0
 for _, pfad in ipairs(laden) do
   if not leise then write((stand[pfad] and "Aktualisiere " or "Neu: ") .. pfad .. " ... ") end
-  local inhalt, f = holeText("https://raw.githubusercontent.com/" .. REPO .. "/" .. commit.sha .. "/" .. pfad)
+  local inhalt, f = holeText(rohUrl(pfad))
   if inhalt then
     local ziel = fs.combine(ZIEL, pfad)
     local ordner = fs.getDir(ziel)
@@ -206,13 +336,6 @@ if ok + #loeschen > 0 or not leise then
   print("Update " .. commit.sha:sub(1, 7) .. ": " .. ok .. " geladen, " .. #loeschen .. " entfernt"
     .. (fehlgeschlagen > 0 and (", " .. fehlgeschlagen .. " Fehler") or "") .. ".")
 end
-
--- Hinweis auf alte Kopien aus install.lua
-if not leise then
-  for pfad in pairs(remote) do
-    if not pfad:find("/") and fs.exists("/" .. pfad) and not fs.isDir("/" .. pfad) then
-      print("Hinweis: alte Kopien im Hauptverzeichnis gefunden - 'update aufraeumen' entfernt sie.")
-      break
-    end
-  end
+if not leise and #auswahl == 0 then
+  print("Noch keine Pakete gewaehlt: update liste, dann update installiere <paket>.")
 end
