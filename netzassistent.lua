@@ -13,6 +13,10 @@
 --   Webserver          Webseiten aus /www
 --   Mailserver         E-Mail fuer eine Domain
 --   Router             mehrere Netze verbinden (ein Modem pro Netz)
+--   AD Domain Controller  Zentrales Verzeichnis, SSO, GPOs
+--   SMB-Fileserver        Netzlaufwerke fuer /net
+--   AI-Gateway            KI-Anfragen per AD-Token
+--   Enterprise-Client     AD-Login, /net, AI-Chat auf einem Desktop-PC
 -- Ausserdem: Verbindung testen, Autostart anzeigen/entfernen.
 --
 -- Pro Computer laeuft immer nur ein Server. Braucht ipstack.lua und ui.lua.
@@ -253,7 +257,7 @@ local function router()
       }
       while ui.jaNein("Einen Server in der Basis von draussen erreichbar machen?") do
         local zielIp = frageIp("  IP des Servers:", nil, true)
-        local port = tonumber(frageText("  Port (80 Web, 25 Mail, 110 Abruf):", "80", "^%d+$", "Bitte eine Zahl."))
+        local port = tonumber(frageText("  Port (80 Web, 25 Mail, 110 Abruf, 389 AD, 445 SMB, 8080 AI):", "80", "^%d+$", "Bitte eine Zahl."))
         regeln[#regeln + 1] = "erlauben weiter tcp nach " .. zielIp .. " port " .. port
       end
       local f = fs.open(ip.FIREWALL, "w")
@@ -262,6 +266,210 @@ local function router()
     end
   end
   fertig(cfg, "router", {}, "Die Computer in jedem Netz tragen die Router-Adresse ihres Netzes als Gateway ein.")
+end
+
+-- ================= Hilfsfunktion: /etc/*.cfg schreiben =================
+local function cfgSchreiben(pfad, tbl)
+  if not fs.exists("/etc") then fs.makeDir("/etc") end
+  local f = fs.open(pfad, "w")
+  f.write(textutils.serialize(tbl))
+  f.close()
+end
+
+-- Feste DNS-Eintraege in /etc/dns_fest anheften (optional, nur fuer DNS-Server-PC)
+local function dnsAnheften(eintraege)
+  if #eintraege == 0 then return end
+  hinweis("Optional: Eintrag in /etc/dns_fest schreiben (nur noetig, falls auf diesem Computer auch 'dnsserver' laeuft).")
+  if ui.jaNein("DNS-Eintrag in /etc/dns_fest schreiben?") then
+    if not fs.exists("/etc") then fs.makeDir("/etc") end
+    local alt = ""
+    if fs.exists("/etc/dns_fest") then
+      local f = fs.open("/etc/dns_fest", "r")
+      alt = f.readAll() or ""
+      f.close()
+    end
+    local neu = {}
+    for _, zeile in ipairs(eintraege) do
+      -- nur eintragen, wenn nicht bereits vorhanden
+      if not alt:find(zeile, 1, true) then
+        neu[#neu + 1] = zeile
+      end
+    end
+    if #neu > 0 then
+      local f = fs.open("/etc/dns_fest", "a")
+      for _, z in ipairs(neu) do f.write(z .. "\n") end
+      f.close()
+    end
+  end
+end
+
+-- ================= Enterprise-Rollen =================
+
+local function adDomainController()
+  neueSeite("AD Domain Controller")
+  hinweis("Der Domain Controller verwaltet Benutzer, Gruppen, SSO-Tokens und GPOs. Er braucht eine feste IP und ist der zentrale Authentifizierungsdienst fuer alle Enterprise-Funktionen.")
+  local cfg = adresse("Domain Controller", false)
+
+  neueSeite("AD Domain Controller: Einstellungen")
+  local domain = frageText("AD-Domain (z. B. ad.local):", "ad.local", "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+  local eigenIp = cfg.schnittstellen[1].ip
+  local hostName = frageText("Hostname des DC (z. B. dc." .. domain .. "):", "dc." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+
+  hinweis("Service-Secret: ein Geheimnis, das Server (SMB, AI-Gateway) beim Einloggen am DC mitschicken muessen. Leer lassen = kein Extra-Schutz.")
+  local serviceSecret = ui.eingabe("Service-Secret (leer = keins):")
+
+  local dcCfg = {
+    domain = domain,
+    host = hostName,
+    port = 389,
+    tokenTtl = 3600,
+    iter = 200,
+    maxSmartcardFails = 5,
+  }
+  if serviceSecret and serviceSecret ~= "" then
+    dcCfg.serviceSecret = serviceSecret
+  end
+  cfgSchreiben("/etc/ad_dc.cfg", dcCfg)
+
+  dnsAnheften({
+    hostName .. " A " .. eigenIp,
+  })
+
+  fertig(cfg, "ad_dc", {},
+    "Beim ersten Start wird ein Admin-Passwort angezeigt. DNS-Eintraege (" .. hostName .. " + _ldap._tcp." .. domain .. ") werden automatisch registriert.")
+end
+
+local function smbFileserver()
+  neueSeite("SMB-Fileserver")
+  hinweis("Der SMB-Fileserver stellt Netzlaufwerke (/net) bereit. Er braucht eine feste IP und mindestens ein Disk Drive (angeschlossener Laufwerksblock). Die Clients sehen /net/public, /net/profiles und /net/apps.")
+  local cfg = adresse("SMB-Fileserver", false)
+
+  neueSeite("SMB-Fileserver: Einstellungen")
+  local domain = frageText("AD-Domain:", "ad.local", "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+  local eigenIp = cfg.schnittstellen[1].ip
+  local hostName = frageText("Hostname des SMB-Servers:", "smb." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+  local dcHost = frageText("DC-Hostname:", "dc." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+
+  hinweis("Service-Secret: muss mit dem Wert uebereinstimmen, der im Domain Controller konfiguriert ist.")
+  local serviceSecret = ui.eingabe("Service-Secret (leer = keins):")
+
+  local smbCfg = {
+    domain = domain,
+    host = hostName,
+    port = 445,
+    dcHost = dcHost,
+    dcPort = 389,
+    lockTtl = 60,
+  }
+  if serviceSecret and serviceSecret ~= "" then
+    smbCfg.serviceSecret = serviceSecret
+  end
+  cfgSchreiben("/etc/smb_server.cfg", smbCfg)
+
+  dnsAnheften({
+    hostName .. " A " .. eigenIp,
+  })
+
+  fertig(cfg, "smb_server", {},
+    "Freigaben (public, profiles, apps) werden beim ersten Start automatisch auf dem erkannten Disk Drive angelegt.")
+end
+
+local function aiGateway()
+  neueSeite("AI-Gateway")
+  hinweis("Das AI-Gateway kapselt den API-Key und leitet Anfragen an die OpenAI API (oder kompatible Endpunkte) weiter. Clients und Turtles authentifizieren sich mit ihrem AD-Token.")
+  local cfg = adresse("AI-Gateway", false)
+
+  neueSeite("AI-Gateway: Einstellungen")
+  local domain = frageText("AD-Domain:", "ad.local", "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+  local eigenIp = cfg.schnittstellen[1].ip
+  local hostName = frageText("Hostname des AI-Gateways:", "ai." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+  local dcHost = frageText("DC-Hostname:", "dc." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+
+  hinweis("Service-Secret: muss mit dem Wert uebereinstimmen, der im Domain Controller konfiguriert ist.")
+  local serviceSecret = ui.eingabe("Service-Secret (leer = keins):")
+
+  neueSeite("AI-Gateway: API-Zugang")
+  hinweis("Der API-Key bleibt nur auf diesem Server und wird nie an Clients geschickt.")
+  local baseUrl = frageText("API-URL:", "https://api.openai.com/v1/responses", nil, "Bitte eine URL eingeben.")
+  local apiKey = frageText("API-Key:", nil, nil, "Bitte den API-Key eingeben.")
+  local model = frageText("Standard-Modell:", "gpt-5-mini", nil, "Bitte einen Modellnamen eingeben.")
+
+  hinweis("Rate-Limit: maximale Anfragen pro Benutzer pro Minute.")
+  local rateLimit = tonumber(frageText("Rate-Limit (Anfragen/Minute):", "20", "^%d+$", "Bitte eine Zahl."))
+
+  local aiCfg = {
+    domain = domain,
+    host = hostName,
+    port = 8080,
+    dcHost = dcHost,
+    dcPort = 389,
+    baseUrl = baseUrl,
+    apiKey = apiKey,
+    model = model,
+    rateLimitPerMin = rateLimit,
+    maxOutputTokens = 1024,
+  }
+  if serviceSecret and serviceSecret ~= "" then
+    aiCfg.serviceSecret = serviceSecret
+  end
+  cfgSchreiben("/etc/ai_gateway.cfg", aiCfg)
+
+  dnsAnheften({
+    hostName .. " A " .. eigenIp,
+  })
+
+  fertig(cfg, "ai_gateway", {},
+    "Das Gateway lauscht auf Port 8080. Clients nutzen ai_chat oder ai_client.")
+end
+
+local function enterpriseClient()
+  neueSeite("Enterprise-Client")
+  hinweis("Richtet einen Desktop-Computer mit AD-Login, Netzlaufwerken (/net) und optionalem AI-Chat ein. Der Computer braucht dafuer einen Domain Controller im Netz.")
+  local cfg = adresse("Enterprise-Client", true)
+
+  neueSeite("Enterprise-Client: AD-Anbindung")
+  hinweis("Gib Hostnamen (mit DNS) oder direkt IP-Adressen (ohne DNS) der Enterprise-Server an.")
+  local domain = frageText("AD-Domain:", "ad.local", "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+  local dcHost = frageText("DC-Hostname oder IP:", "dc." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+
+  -- /etc/ad.cfg - Pflicht fuer Enterprise
+  cfgSchreiben("/etc/ad.cfg", {
+    domain = domain,
+    dcHost = dcHost,
+    dcPort = 389,
+  })
+
+  -- SMB-Client optional
+  neueSeite("Enterprise-Client: Netzlaufwerke")
+  hinweis("Mit den Netzlaufwerken erscheint /net im Dateimanager und in allen Apps.")
+  local smbAktiv = ui.jaNein("Netzlaufwerke (/net) einrichten?")
+  if smbAktiv then
+    local smbHost = frageText("SMB-Hostname oder IP:", "smb." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+    cfgSchreiben("/etc/smb.cfg", {
+      domain = domain,
+      host = smbHost,
+      port = 445,
+    })
+  end
+
+  -- AI-Client optional
+  neueSeite("Enterprise-Client: AI-Chat")
+  hinweis("Mit dem AI-Gateway koennen Desktop-Apps und Turtles KI-Anfragen stellen.")
+  local aiAktiv = ui.jaNein("AI-Client einrichten?")
+  if aiAktiv then
+    local aiHost = frageText("AI-Gateway-Hostname oder IP:", "ai." .. domain, "^[%w%-%.]+$", "Nur Buchstaben, Ziffern, - und .")
+    cfgSchreiben("/etc/ai.cfg", {
+      domain = domain,
+      host = aiHost,
+      port = 8080,
+    })
+  end
+
+  local teile = { "AD-Login" }
+  if smbAktiv then teile[#teile + 1] = "Netzlaufwerke (/net)" end
+  if aiAktiv then teile[#teile + 1] = "AI-Chat" end
+  fertig(cfg, nil, nil,
+    "Eingerichtet: " .. table.concat(teile, ", ") .. ". Starte den Desktop mit 'desktop'.")
 end
 
 -- ================= Test =================
@@ -320,11 +528,15 @@ end
 -- ================= Hauptmenue =================
 local MENUE = {
   { "Benutzer-Computer (Browser, Mail ...)", benutzer },
+  { "Enterprise-Client (AD-Login, /net, AI)", enterpriseClient },
   { "DNS-Server", dnsServer },
   { "DHCP-Server", dhcpServer },
   { "Webserver", webServer },
   { "Mailserver", mailServer },
   { "Router", router },
+  { "AD Domain Controller", adDomainController },
+  { "SMB-Fileserver (/net)", smbFileserver },
+  { "AI-Gateway", aiGateway },
   { "Verbindung testen", testen },
   { "Autostart anzeigen/entfernen", autostartMenue },
   { "Beenden", nil },
