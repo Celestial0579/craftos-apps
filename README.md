@@ -5,6 +5,21 @@ für das Modpack FTB Evolution (Minecraft 1.21.1, NeoForge).
 
 ## Installieren im Spiel
 
+Empfohlen - der Updater hält den Ordner `/Apps` mit dem Repo gleich:
+
+```
+wget https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/update.lua /Apps/update.lua
+/Apps/update
+```
+
+Danach genügt überall `update`. Er lädt neue und geänderte Apps, löscht
+Apps, die es im Repo nicht mehr gibt (nur selbst installierte, eigene
+Programme in `/Apps` bleiben), und trägt `/Apps` in den Suchpfad ein.
+`update test` zeigt nur an, `update auto an` gleicht bei jedem Start ab,
+`update aufraeumen` entfernt alte Kopien aus dem Hauptverzeichnis.
+
+Alternativ einzelne Pakete ins aktuelle Verzeichnis:
+
 ```
 wget https://raw.githubusercontent.com/Celestial0579/cc-turtles/main/install.lua install
 install alles
