@@ -80,6 +80,11 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `browser.lua` | Webbrowser | `browser [adresse]` |
 | `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
 | `mail.lua` | Mailprogramm | `mail` |
+| `netzassistent.lua` | Rolle wählen (Benutzer, DNS, DHCP, Web, Mail, Router), Konfiguration + Autostart schreiben, Verbindung testen | `netzassistent` |
+
+Am einfachsten richtet man jeden Computer mit `netzassistent` ein: er
+schreibt `/etc/netz.cfg` und trägt Server in `/startup/50_netz.lua` ein,
+damit sie nach jedem Neustart wieder laufen.
 
 Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
 

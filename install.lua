@@ -24,7 +24,8 @@ local PAKETE = {
   kampf   = { "kampf.lua", "tierfarm.lua", "monsterabwehr.lua", "spielerabwehr.lua", "bodyguard.lua" },
   office  = { "office.lua" },
   netz    = { "ipstack.lua", "ui.lua", "netzwerk.lua", "router.lua", "dhcpserver.lua",
-              "dnsserver.lua", "webserver.lua", "browser.lua", "mailserver.lua", "mail.lua" },
+              "dnsserver.lua", "webserver.lua", "browser.lua", "mailserver.lua", "mail.lua",
+              "netzassistent.lua" },
   desktop = { "desktop.lua" },
 }
 local REIHENFOLGE = { "holz", "bergbau", "feld", "kampf", "office", "netz", "desktop" }
