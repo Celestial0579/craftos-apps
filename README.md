@@ -96,6 +96,9 @@ Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
 
 ### Internet aus mehreren Basen
 
+Empfohlener Adressplan (wie im echten Internet: Internet-Knoten,
+Transfernetze, Kundennetze, AS-Nummern): siehe [NETZPLAN.md](NETZPLAN.md).
+
 - **Backbone** über Ender-Modems (z. B. `100.64.0.0/24`), jede Basis ein
   eigenes Netz (`10.N.0.0/24`) hinter einem Router mit zwei Modems.
 - **Automatisches Routing** (`bgp.lua`, angelehnt an BGP): jede Basis hat
