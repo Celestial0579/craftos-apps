@@ -76,7 +76,7 @@ local function verbindung()
   if sock and sock:offen() then return sock end
   local cfg = ladeCfg()
   local host, port = proto.resolveService(ip, "_smb._tcp." .. cfg.domain, cfg.host, cfg.port)
-  local s, err = ip.tcpVerbinde(host, port, 6)
+  local s, err = proto.verbinde(ip, host, port, 6)
   if not s then return nil, err end
   sock = s
   return sock

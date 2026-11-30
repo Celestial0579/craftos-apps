@@ -406,10 +406,14 @@ ip.starte(function()
     end
   end, "smb-lock-gc")
 
-  local lauscher = ip.tcpLausche(cfg.port)
+  local lauscher = proto.lausche(ip, cfg.port)
+  print(lauscher.tls and "TLS aktiv (verschluesselt)." or "WARNUNG: ohne TLS - Verkehr ist abhoerbar (tls_ca ausstellen).")
   print("Bereit (Strg+T beendet).")
   while true do
     local s = lauscher:annehmen()
-    if s then ip.prozess(function() bediene(s) end, "smb-conn") end
+    if s then ip.prozess(function()
+      local t = proto.serverSocket(lauscher, s)
+      if t then bediene(t) end
+    end, "smb-conn") end
   end
 end)

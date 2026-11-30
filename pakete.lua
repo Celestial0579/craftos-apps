@@ -95,7 +95,27 @@ return {
   -- Enterprise-Infrastruktur (Bibliotheken, Clients, Server)
   ["ent-krypto"] = {
     text = "Enterprise Krypto- und Protokoll-Basis", intern = true,
-    dateien = { "ent_krypto.lua", "ent_proto.lua" },
+    dateien = { "ent_krypto.lua", "ent_proto.lua" }, braucht = { "tls" },
+  },
+  tls = {
+    text = "TLS-Verschluesselung (ccryptolib)", intern = true,
+    dateien = {
+      "tls.lua",
+      "ccryptolib/LICENSE", "ccryptolib/HERKUNFT.md",
+      "ccryptolib/aead.lua", "ccryptolib/blake3.lua", "ccryptolib/chacha20.lua",
+      "ccryptolib/config.lua", "ccryptolib/ed25519.lua", "ccryptolib/poly1305.lua",
+      "ccryptolib/random.lua", "ccryptolib/sha256.lua", "ccryptolib/util.lua",
+      "ccryptolib/x25519.lua", "ccryptolib/x25519c.lua",
+      "ccryptolib/internal/curve25519.lua", "ccryptolib/internal/edwards25519.lua",
+      "ccryptolib/internal/fp.lua", "ccryptolib/internal/fq.lua",
+      "ccryptolib/internal/hw.lua", "ccryptolib/internal/mp.lua",
+      "ccryptolib/internal/packing.lua", "ccryptolib/internal/sha512.lua",
+      "ccryptolib/internal/util.lua",
+    },
+  },
+  ["tls-ca"] = {
+    text = "TLS-Zertifizierungsstelle (CA-Computer)", geraet = "computer",
+    dateien = { "tls_ca.lua" }, braucht = { "tls" },
   },
   ["ad-basis"] = {
     text = "AD-Client-Bibliothek (SSO, GPOs)", intern = true,

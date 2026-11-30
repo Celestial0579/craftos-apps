@@ -71,9 +71,39 @@ function P.resolveService(ip, srvName, fallbackHost, fallbackPort)
   return fallbackHost, fallbackPort
 end
 
+-- TLS benutzen, sobald dieser Computer der CA vertraut (/etc/tls_ca.pub).
+-- Ohne Datei: Klartext wie bisher (Rueckwaertskompatibel, aber abhoerbar).
+function P.tlsAktiv()
+  return fs.exists("/etc/tls_ca.pub")
+end
+
+function P.verbinde(ip, host, port, timeout)
+  if P.tlsAktiv() then
+    return require("tls").verbinde(ip, host, port, timeout or 8)
+  end
+  return ip.tcpVerbinde(host, port, timeout or 8)
+end
+
+-- Server: TLS-Lauscher, wenn /etc/tls_server.key vorhanden ist.
+-- annehmen() liefert rohe TCP-Sockets; P.serverSocket macht im Prozess der
+-- Verbindung den Handshake (blockiert so nicht den Lauscher).
+function P.lausche(ip, port)
+  if fs.exists("/etc/tls_server.key") then
+    local l, err = require("tls").lausche(ip, port)
+    if not l then error(err, 0) end
+    return { annehmen = function(_, s) return l:annehmenRoh(s) end, tls = l.schluessel }
+  end
+  return ip.tcpLausche(port)
+end
+
+function P.serverSocket(lauscher, sock)
+  if lauscher.tls then return require("tls").annehmen(sock, lauscher.tls) end
+  return sock
+end
+
 function P.rpcCall(ip, host, port, req, timeout)
   req.id = req.id or P.nextReqId()
-  local sock, err = ip.tcpVerbinde(host, port, timeout or 8)
+  local sock, err = P.verbinde(ip, host, port, timeout or 8)
   if not sock then return nil, err or "Verbindung fehlgeschlagen" end
   local ok, sErr = P.sendMsg(sock, req)
   if not ok then

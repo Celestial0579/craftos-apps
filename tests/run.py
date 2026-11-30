@@ -37,6 +37,10 @@ SZENARIEN = {
         (5, "szenarien/backbone/basis1.lua"),
         (6, "szenarien/backbone/client.lua"),
     ],
+    "tls": [
+        (0, "szenarien/tls/server.lua"),
+        (1, "szenarien/tls/client.lua"),
+    ],
     "enterprise": [
         (0, "szenarien/server/dns.lua"),
         (1, "szenarien/server/dc.lua"),
@@ -75,6 +79,11 @@ def bereite_vor(daten, rechner):
         (ziel / "test").mkdir()
         for lua in REPO.glob("*.lua"):
             shutil.copy(lua, ziel / "Apps" / lua.name)
+        shutil.copytree(REPO / "ccryptolib", ziel / "Apps" / "ccryptolib")
+        if (TESTS / "fixtures" / "tls").exists():
+            (ziel / "test" / "tls").mkdir()
+            for f in (TESTS / "fixtures" / "tls").iterdir():
+                shutil.copy(f, ziel / "test" / "tls" / f.name)
         for lua in (TESTS / "lib").glob("*.lua"):
             shutil.copy(lua, ziel / "test" / lua.name)
         shutil.copy(TESTS / rolle, ziel / "test" / "rolle.lua")
