@@ -83,6 +83,15 @@ local netzFehler = nil
 local starteProgramm, starteFunktion   -- weiter unten
 local eingebaut = {}                   -- Name -> Funktion
 
+-- Apps liegen in /Apps (vom Updater) oder im Hauptverzeichnis
+local APPS = "/Apps"
+local function findeApp(datei)
+  for _, ordner in ipairs({ APPS, "/" }) do
+    local p = "/" .. fs.combine(ordner, datei)
+    if fs.exists(p) and not fs.isDir(p) then return p end
+  end
+end
+
 local function programmListe()
   local liste = {
     { name = "Terminal", farbe = colors.black, programm = "" },
@@ -92,11 +101,16 @@ local function programmListe()
     { "office.lua", "Office", colors.blue },
     { "browser.lua", "Browser", colors.orange },
     { "mail.lua", "Mail", colors.purple },
+    { "netzwerk.lua", "Netzwerk", colors.green },
   }
   for _, b in ipairs(bekannt) do
-    if fs.exists("/" .. b[1]) then
-      liste[#liste + 1] = { name = b[2], farbe = b[3], programm = "/" .. b[1] }
+    local pfad = findeApp(b[1])
+    if pfad then
+      liste[#liste + 1] = { name = b[2], farbe = b[3], programm = pfad }
     end
+  end
+  if fs.isDir(APPS) then
+    liste[#liste + 1] = { name = "Apps", farbe = colors.brown, intern = "apps" }
   end
   liste[#liste + 1] = { name = "Lua", farbe = colors.lightBlue, programm = "lua" }
   for _, p in ipairs(cfg.programme or {}) do
@@ -381,8 +395,8 @@ local function fragen(text, vorgabe)
   return s
 end
 
-eingebaut.dateien = function()
-  local pfad = "/"
+eingebaut.dateien = function(start)
+  local pfad = start or "/"
   local wahl, oben = 1, 0
   local klick = { zeit = 0, n = 0 }
   local knoepfe = {}
@@ -513,6 +527,9 @@ eingebaut.dateien = function()
   end
 end
 
+-- Dateimanager direkt im Apps-Ordner (dort startet ein Doppelklick die App)
+eingebaut.apps = function() return eingebaut.dateien(APPS) end
+
 eingebaut.einstellungen = function()
   local farben = {
     colors.white, colors.orange, colors.magenta, colors.lightBlue, colors.yellow,
@@ -608,8 +625,11 @@ local function starteDienst(name, fn)
 end
 
 local function netzStarten()
-  if not (fs.exists("/ipstack.lua") and fs.exists("/etc/netz.cfg")) then return end
-  local okR, modul = pcall(require, "ipstack")
+  local stackPfad = findeApp("ipstack.lua")
+  if not (stackPfad and fs.exists("/etc/netz.cfg")) then return end
+  -- direkt aus der Datei laden: klappt egal, ob der Desktop in / oder
+  -- /Apps liegt. Die Programme bekommen per require dieselbe Instanz.
+  local okR, modul = pcall(dofile, stackPfad)
   if not okR or type(modul) ~= "table" or not modul.dienst then
     netzFehler = "ipstack: " .. tostring(modul)
     return
