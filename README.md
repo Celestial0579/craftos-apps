@@ -96,6 +96,10 @@ Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
 
 ### Internet aus mehreren Basen
 
+**Schritt-für-Schritt-Anleitungen** (Standort, Backbone, Anbindung, Dienste,
+Enterprise, Fehlersuche) stehen im [Wiki](https://github.com/Celestial0579/craftos-apps/wiki)
+(Quelle: [docs/wiki](docs/wiki)).
+
 Empfohlener Adressplan (wie im echten Internet: Internet-Knoten,
 Transfernetze, Kundennetze, AS-Nummern): siehe [NETZPLAN.md](NETZPLAN.md).
 

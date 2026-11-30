@@ -1,0 +1,44 @@
+name: Wiki
+
+# Uebertraegt docs/wiki/ ins GitHub-Wiki. Die Seiten werden im Repo gepflegt
+# (versioniert, per Pull Request aenderbar), das Wiki ist nur die Anzeige.
+# Einmalig noetig: im Wiki-Tab die erste Seite anlegen, damit das Wiki-Repo
+# existiert.
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/wiki/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  wiki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Wiki aktualisieren
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" wiki
+          # Seiten aus dem Repo sind massgeblich; Seiten, die es nur im Wiki gibt, bleiben
+          cp docs/wiki/*.md wiki/
+          cd wiki
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki ist aktuell."
+          else
+            git commit -m "Wiki aus docs/wiki aktualisiert (${GITHUB_SHA::7})"
+            git push
+          fi
