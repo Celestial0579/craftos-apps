@@ -257,6 +257,16 @@ local function icmpAntwort(an, typ, id, quelle)
 end
 
 -- ================= UDP =================
+-- Coroutine -> Plan des ip.starte-Aufrufs, zu dem sie gehoert (siehe unten)
+local zuordnung = setmetatable({}, { __mode = "k" })
+
+-- Merkt sich, was beim Ende des Programms wieder freigegeben werden muss
+-- (wichtig beim gemeinsamen Stack im Desktop: sonst bleiben Ports belegt)
+local function beimEnde(fn)
+  local plan = zuordnung[coroutine.running()]
+  if plan then plan.aufraeumen[#plan.aufraeumen + 1] = fn end
+end
+
 local udpPorts = {}
 local tcpPorts = {}
 
@@ -296,7 +306,10 @@ function S.udp(port)
     if not m then return nil end
     return m.daten, S.ipText(m.ip), m.port
   end
-  function sock:schliessen() udpPorts[port] = nil end
+  function sock:schliessen()
+    if udpPorts[port] == schlange then udpPorts[port] = nil end
+  end
+  beimEnde(function() sock:schliessen() end)
   return sock
 end
 
@@ -527,7 +540,10 @@ function S.tcpLausche(port)
     local c = table.remove(l.schlange, 1)
     return c and socket(c)
   end
-  function obj:schliessen() lauscher[port] = nil end
+  function obj:schliessen()
+    if lauscher[port] == l then lauscher[port] = nil end
+  end
+  beimEnde(function() obj:schliessen() end)
   return obj
 end
 
@@ -786,7 +802,6 @@ end
 -- Jeder Aufruf von S.starte hat seine eigene Prozessliste ("Plan"). Neue
 -- Prozesse (S.prozess) landen im Plan des Ablaufs, der sie startet - so
 -- kommen sich zwei Programme mit gemeinsamem Stack nicht in die Quere.
-local zuordnung = setmetatable({}, { __mode = "k" })   -- Coroutine -> Plan
 
 function S.prozess(fn, name)
   local plan = zuordnung[coroutine.running()]
@@ -797,7 +812,11 @@ function S.prozess(fn, name)
 end
 
 function S.starte(haupt)
-  local plan = { prozesse = {} }
+  local plan = { prozesse = {}, aufraeumen = {} }
+  local function abschluss()
+    for _, fn in ipairs(plan.aufraeumen) do pcall(fn) end
+    plan.aufraeumen = {}
+  end
   local hauptP
   if S.istDienst then
     -- Stack laeuft schon (Desktop): nur das Programm selbst ausfuehren
@@ -835,14 +854,14 @@ function S.starte(haupt)
           ok = true; filter = p.filter
         end
         if not ok then
-          if p == hauptP then error(filter, 0) end
+          if p == hauptP then abschluss(); error(filter, 0) end
           printError(p.name .. ": " .. tostring(filter))
         else
           p.filter = filter
         end
       end
     end
-    if coroutine.status(hauptP.co) == "dead" then return end
+    if coroutine.status(hauptP.co) == "dead" then abschluss(); return end
     local neu = {}
     for _, p in ipairs(plan.prozesse) do
       if coroutine.status(p.co) ~= "dead" then neu[#neu + 1] = p end

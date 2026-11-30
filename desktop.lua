@@ -695,7 +695,15 @@ local function mausKlick(knopf, x, y)
     if app ~= fokus() then nachVorne(app) end
     if y == app.y then
       -- Titelleiste
-      if x >= app.x + app.w - 2 then entferne(app); return end
+      if x >= app.x + app.w - 2 then
+        -- erst sauber beenden lassen (gibt z. B. Netzwerk-Ports frei)
+        for _ = 1, 3 do
+          if app.beendet then break end
+          fortsetzen(app, { "terminate", n = 1 })
+        end
+        entferne(app)
+        return
+      end
       if x == app.x + app.w - 3 then maximieren(app); return end
       if x >= app.x + app.w - 6 and x <= app.x + app.w - 4 then
         app.minimiert = true; sichtbarkeit(); neuZeichnen = true; return
