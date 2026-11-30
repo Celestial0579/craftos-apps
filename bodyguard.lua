@@ -41,7 +41,8 @@ if besitzer == "test" then
   if not liste then printError("Scan fehlgeschlagen: " .. tostring(fehler)); return end
   print(#liste .. " Wesen in Reichweite " .. weite .. ":")
   for _, e in ipairs(liste) do
-    print("  '" .. e.name .. "'  bei " .. (e.x - K.pos.x) .. "," .. (e.y - K.pos.y) .. "," .. (e.z - K.pos.z))
+    print("  " .. K.typName(e.name) .. "  bei " .. (e.x - K.pos.x) .. "," .. (e.y - K.pos.y) .. ","
+      .. (e.z - K.pos.z) .. (e.uuid and ("  " .. tostring(e.uuid):sub(1, 8)) or ""))
   end
   return
 end
@@ -64,6 +65,39 @@ local mitGps = ort ~= nil and K.hat("spieler")
 print("Bodyguard fuer " .. besitzer .. " (Abstand " .. abstand .. ", Schutz " .. schutz .. ")")
 
 local scanWeite = SCAN_WEITE
+local BESITZER_DATEI = "bodyguard_besitzer"
+
+-- Der Sensor nennt Spieler nur "minecraft:player" - wer wer ist, erkennt
+-- man an der UUID. Die holt sie vom Player Detector, sonst bindet sie sich
+-- an den Spieler, der beim Start direkt neben ihr steht.
+local chefUuid
+do
+  local s = K.leseDatei(BESITZER_DATEI)
+  local n, u = (s or ""):match("^(%S+) (%S+)")
+  if n and n:lower() == besitzer:lower() then chefUuid = u end
+end
+if not chefUuid and K.hat("spieler") then chefUuid = K.spielerUuid(besitzer) end
+if not chefUuid then
+  print("Stell dich direkt neben die Turtle - ich merke mir dich ...")
+  for _ = 1, 30 do
+    local liste = K.scanne(4)
+    local naechster, bester
+    for _, e in ipairs(liste or {}) do
+      if K.istSpieler(e) and e.uuid then
+        local w, s = K.abstand(K.pos, e)
+        if w <= 2 and s <= 2 and (not bester or w + s < bester) then naechster, bester = e, w + s end
+      end
+    end
+    if naechster then chefUuid = naechster.uuid; break end
+    sleep(1)
+  end
+  if not chefUuid then
+    printError("Niemand neben mir gefunden (oder der Sensor liefert keine UUID).")
+    return
+  end
+end
+K.schreibeDatei(BESITZER_DATEI, besitzer .. " " .. chefUuid)
+print("Besitzer erkannt (" .. tostring(chefUuid):sub(1, 8) .. "...).")
 local letzteListe = {}
 local letzteMeldung = 0
 local function melde(text)
@@ -90,10 +124,8 @@ while true do
     letzteListe = liste
   end
   local chef
-  local ziel = besitzer:lower()
   for _, e in ipairs(liste) do
-    local n = e.name:lower():gsub("\194?\167.", "")   -- Farbcodes entfernen
-    if n == ziel then chef = e; break end
+    if K.istSpieler(e) and e.uuid == chefUuid then chef = e; break end
   end
   if not chef and mitGps then
     -- ausserhalb der Sensorreichweite: per Player Detector + GPS suchen
@@ -107,14 +139,14 @@ while true do
 
   if not chef then
     local gesehen = {}
-    for i = 1, math.min(5, #liste) do gesehen[i] = "'" .. liste[i].name .. "'" end
+    for i = 1, math.min(5, #liste) do gesehen[i] = K.typName(liste[i].name) end
     melde(besitzer .. " nicht in Sicht. Ich sehe: " .. (#gesehen > 0 and table.concat(gesehen, ", ") or "niemanden"))
     sleep(1)
   else
     -- naechstes Monster in der Naehe des Besitzers
     local feind, bester
     for _, e in ipairs(liste) do
-      if K.istMonster(e.name) then
+      if not K.istSpieler(e) and K.istMonster(e.name) then
         local waag, senk = K.abstand(e, chef)
         if waag <= schutz and senk <= 4 then
           local w2, s2 = K.abstand(K.pos, e)

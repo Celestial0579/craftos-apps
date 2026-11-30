@@ -107,7 +107,7 @@ while true do
     local liste = K.scanne(radius) or {}
     local tiere = {}
     for _, e in ipairs(liste) do
-      if e.name:lower() == tier then tiere[#tiere + 1] = e end
+      if K.typName(e.name) == tier:gsub("_", " ") then tiere[#tiere + 1] = e end
     end
 
     -- schlachten, wenn zu viele

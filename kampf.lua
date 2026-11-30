@@ -91,9 +91,18 @@ end
 
 function K.gleich(a, b) return a.x == b.x and a.y == b.y and a.z == b.z end
 
+-- Der Environment Detector meldet als "name" die Typ-ID, z. B.
+-- "minecraft:cave_spider" oder "minecraft:player". Daraus wird "cave spider".
+function K.typName(name)
+  if not name then return "" end
+  return (name:lower():gsub("^[%w_%-%.]+:", ""):gsub("_", " "))
+end
+
+function K.istSpieler(e) return e and K.typName(e.name) == "player" end
+
 function K.istMonster(name)
   if not name then return false end
-  local n = name:lower()
+  local n = K.typName(name)
   for _, m in ipairs(K.MONSTER) do
     if n == m then return true end
   end
@@ -202,7 +211,13 @@ function K.spielerPos(name)
   if not seite then return nil end
   local ok, p = pcall(peripheral.call, seite, "getPlayerPos", name)
   if not ok or type(p) ~= "table" or not p.x then return nil end
-  return { x = math.floor(p.x), y = math.floor(p.y), z = math.floor(p.z) }
+  return { x = math.floor(p.x), y = math.floor(p.y), z = math.floor(p.z), uuid = p.uuid }
+end
+
+-- UUID eines Spielers (Player Detector), um ihn im Sensor-Scan zu finden
+function K.spielerUuid(name)
+  local p = K.spielerPos(name)
+  return p and p.uuid
 end
 
 function K.chat(text, an)

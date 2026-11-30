@@ -62,10 +62,14 @@ local function istErlaubt(name)
   return false
 end
 
+-- Der Sensor nennt Spieler nur "minecraft:player"; zuordnen per UUID
+-- (die liefert der Player Detector)
+local uuids = {}
 local function finde(name, liste)
   if liste then
+    uuids[name] = uuids[name] or K.spielerUuid(name)
     for _, e in ipairs(liste) do
-      if e.name:lower() == name:lower() then return e end
+      if K.istSpieler(e) and e.uuid and e.uuid == uuids[name] then return e end
     end
   end
   if K.home.gps then return K.spielerPos(name) end
