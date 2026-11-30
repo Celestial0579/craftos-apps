@@ -65,8 +65,10 @@ def startup_lua(eigene_id, andere):
         'settings.set("shell.package_path", "%s")' % PACKAGE_PATH,
         'settings.set("motd.enable", false)',
     ]
+    # gestaffelt starten: CraftOS-PC liest bios.lua sonst gelegentlich
+    # unvollstaendig, wenn viele Computer gleichzeitig hochfahren
     for cid in andere:
-        zeilen.append('periphemu.create(%d, "computer")' % cid)
+        zeilen.append('periphemu.create(%d, "computer") sleep(0.5)' % cid)
     zeilen.append('shell.run("/test/rolle.lua")')
     return "\n".join(zeilen) + "\n"
 

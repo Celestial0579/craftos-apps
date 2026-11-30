@@ -116,6 +116,42 @@ netzassistent          # -> AI-Gateway (API-Key wird hier eingegeben)
 Der API-Key bleibt in `/etc/ai_gateway.cfg` **nur auf diesem Computer**.
 Nie in Screenshots zeigen oder ins Repo kopieren. Am Desktop: `ai_chat`.
 
+## 6. Verschlüsselung (TLS) – dringend empfohlen
+
+Ohne TLS kann **jeder** mit einem Ender-Modem den Verkehr mitlesen, auch
+die Anmelde-Tokens. Mit TLS ist alles verschlüsselt und gegen Änderung
+geschützt.
+
+1. Einen **eigenen, geschützten Computer** als Zertifizierungsstelle (CA)
+   nehmen – ohne Netzdienste, ideal mit Cryptographic Accelerator:
+
+   ```
+   update installiere tls-ca
+   tls_ca init
+   ```
+
+2. Für jeden Server ein Zertifikat ausstellen (auf Diskette):
+
+   ```
+   tls_ca ausstellen /disk/dc.key  dc.ad.local  10.1.1.10
+   tls_ca ausstellen /disk/smb.key smb.ad.local 10.1.1.11
+   tls_ca ausstellen /disk/ai.key  ai.ad.local  10.1.1.12
+   ```
+
+   Die Datei auf dem jeweiligen Server als **`/etc/tls_server.key`**
+   ablegen, Server neu starten. Er meldet dann „TLS aktiv“.
+3. **`/etc/tls_ca.pub`** auf **alle** Computer kopieren (Clients und Server).
+   Clients benutzen TLS automatisch, sobald die Datei da ist – und
+   verbinden sich dann **nur noch** mit Servern, deren Zertifikat von deiner
+   CA stammt und zum Namen passt.
+
+> Erst alle Server umstellen, dann die Clients. Ein Client mit
+> `tls_ca.pub` erreicht keinen Server ohne TLS mehr (gewollt: sonst könnte
+> ein Angreifer TLS einfach abschalten).
+>
+> `/etc/tls_ca.key` verlässt **nie** den CA-Computer. Zertifikate gelten
+> ein Jahr.
+
 ## Firewall-Freigaben im Basis-Router
 
 Nur nötig, wenn Clients aus **anderen** Standorten zugreifen sollen:
