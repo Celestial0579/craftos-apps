@@ -263,12 +263,17 @@ end
 local function drucken(titel, zeilenFuer)
   local drucker = peripheral.find("printer")
   if not drucker then meldung("Kein Drucker angeschlossen."); return end
+  -- getPageSize geht erst, wenn eine Seite angefangen ist
+  if not drucker.newPage() then
+    meldung("Drucker: Papier oder Tinte fehlt.")
+    return
+  end
   local pw, ph = drucker.getPageSize()
   local zeilen = zeilenFuer(pw)
   local seiten = math.max(1, math.ceil(#zeilen / ph))
   fuss("Drucke " .. seiten .. " Seite(n) ...")
   for s = 1, seiten do
-    if not drucker.newPage() then
+    if s > 1 and not drucker.newPage() then
       meldung("Drucker: Papier oder Tinte fehlt (Seite " .. s .. ").")
       return
     end
