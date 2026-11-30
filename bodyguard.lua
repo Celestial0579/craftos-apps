@@ -20,7 +20,7 @@
 local K = require("kampf")
 local args = { ... }
 
-local SCAN_WEITE = 16
+local SCAN_WEITE = 8     -- jeder Scan kostet Sprit; groessere Weite = teurer
 local MIN_SPRIT  = 80
 
 local besitzer = args[1]
@@ -162,7 +162,7 @@ while true do
       if waag > abstand or senk > 2 then
         K.schrittZu(chef.x, chef.y + 1, chef.z, false)  -- auf Kopfhoehe nachfliegen
       else
-        sleep(0.3)
+        sleep(1)                                 -- in Ruhe seltener scannen (spart Sprit)
       end
     end
   end

@@ -180,8 +180,19 @@ function K.scanne(reichweite)
   local seite = K.ruesteAus("umwelt")
   if not seite then return nil, "Kein Environment Detector angelegt" end
   local ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
+  if ok and type(daten) ~= "table" and tostring(fehler):lower():find("fuel") then
+    -- Advanced Peripherals zieht fuer jeden Scan Sprit von der Turtle ab
+    K.tanken(K.TANK_ZIEL)
+    ok, daten, fehler = pcall(peripheral.call, seite, "scanEntities", reichweite)
+  end
   if not ok then return nil, tostring(daten) end
-  if type(daten) ~= "table" then return nil, tostring(fehler or daten) end
+  if type(daten) ~= "table" then
+    if tostring(fehler):lower():find("fuel") then
+      return nil, "Turtle hat zu wenig Sprit (" .. tostring(turtle.getFuelLevel())
+        .. ") - Kohle in die Turtle legen"
+    end
+    return nil, tostring(fehler or daten)
+  end
   local liste = {}
   for _, e in ipairs(daten) do
     if e.x and e.y and e.z then
