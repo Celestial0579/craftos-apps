@@ -14,6 +14,24 @@ local fsk = tls.zufall(32)
 local fpk = ed.publicKey(fsk)
 local z = tls.zertAusstellen(fsk, fpk, { "srv.test" }, tls.hex(ed.publicKey(fsk)), 1)
 local f = fs.open("/disk/falsch.key", "w"); f.write(textutils.serialize({ sk = tls.hex(fsk), zert = z })); f.close()
+
+-- Sperrlisten mit 500 und 501 Eintraegen, von der echten CA unterschrieben
+-- (501 = eins ueber der Grenze, mit hoeherer Nummer: abgelehnt nur wegen der Groesse)
+local caSk = tls.unhex(textutils.unserialize(tls.lies("/etc/tls_ca.key")).sk)
+local caPk = tls.unhex(tls.lies("/etc/tls_ca.pub"):match("%x+"))
+local function sperrliste(anzahl, nr, datei)
+  local g = {}
+  for i = 1, anzahl do
+    g[i] = { pub = string.rep("0", 60) .. string.format("%04x", i), zeit = 1, bis = 0, grund = "T" }
+  end
+  local l = tls.sperrlisteSignieren(caSk, caPk, { nr = nr, zeit = os.epoch("utc"), gesperrt = g })
+  -- kompakt: beide Listen zusammen bleiben unter dem Platz einer Diskette
+  local d = fs.open(datei, "w"); d.write(textutils.serialize(l, { compact = true })); d.close()
+end
+sperrliste(500, 1, "/disk/crl500")
+sperrliste(501, 2, "/disk/crl501")
+
+-- zuletzt: die CA-Datei ist das Startsignal fuer den Client
 fs.copy("/etc/tls_ca.pub", "/disk/tls_ca.pub")
 
 local ip = require("ipstack")

@@ -269,8 +269,13 @@ function T.bekannt(name)
   return type(name) == "string" and ladeBekannt()[name:lower()] == true
 end
 
+-- Nur Namen und Adressen (Buchstaben, Ziffern, ". - _"): ein Zeilenumbruch
+-- im Namen wuerde sonst weitere Eintraege in die Datei schreiben.
+-- Liefert true, wenn der Name eingetragen wurde.
 function T.merke(name)
-  if type(name) ~= "string" or name == "" or T.bekannt(name) then return end
+  if type(name) ~= "string" or #name > 253 or not name:match("^[%w%.%-_]+$") or T.bekannt(name) then
+    return false
+  end
   local f = fs.open(T.BEKANNT, fs.exists(T.BEKANNT) and "a" or "w")
   if not f then
     if not fs.exists(fs.getDir(T.BEKANNT)) then fs.makeDir(fs.getDir(T.BEKANNT)) end
@@ -279,6 +284,7 @@ function T.merke(name)
   f.write(name:lower() .. "\n")
   f.close()
   bekannt.stempel = nil
+  return true
 end
 
 function T.vergiss(name)

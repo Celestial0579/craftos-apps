@@ -98,5 +98,50 @@ ip.starte(function()
     local p = proto.verbinde(ip, "10.0.0.10", 443, 15)
     T.check("ent_proto.verbinde nutzt TLS", p ~= nil and p.verschluesselt ~= nil)
     if p then p:schliessen() end
+
+    -- ================= Feindliche Handshake-Zeilen =================
+    -- Rohe TCP-Verbindung zum TLS-Port, eine Zeile senden. Antwortet der
+    -- Server mit seinem Hello, hat er die Zeile angenommen.
+    local function rohesHello(zeile)
+      local k = ip.tcpVerbinde("10.0.0.10", 443, 8)
+      if not k then return "keine Verbindung" end
+      k:senden(zeile)
+      local a = k:zeile(10)
+      k:schliessen()
+      return a
+    end
+    local function serverLebt()
+      local s2 = tls.verbinde(ip, "10.0.0.10", 443, 15)
+      if not s2 then return false end
+      s2:senden("noch da\n")
+      local ok = s2:zeile(10) == "echo:noch da"
+      s2:schliessen()
+      return ok
+    end
+    local felder = 'pub="' .. string.rep("11", 32) .. '",rand="' .. string.rep("22", 32) .. '",crl=0'
+    local a0 = rohesHello('{v="' .. tls.VERSION .. '",' .. felder .. ',x="' .. string.rep("a", 1000) .. '"}\n')
+    T.check("Gegenprobe: gueltiges Hello mit Zusatzfeld bekommt eine Antwort",
+      a0 ~= nil and a0:find(tls.VERSION, 1, true) ~= nil, tostring(a0):sub(1, 40))
+    -- Liefe der Lua-Code, waere es dasselbe gueltige Hello und der Server antwortete
+    local a1 = rohesHello('{v=(function() return "' .. tls.VERSION .. '" end)(),' .. felder .. '}\n')
+    T.check("Hello mit Lua-Code: nicht ausgefuehrt, keine Antwort, Server laeuft weiter",
+      a1 == nil and serverLebt(), tostring(a1):sub(1, 40))
+    local a2 = rohesHello('{v="' .. tls.VERSION .. '",' .. felder .. ',x="' .. string.rep("a", 135000) .. '"}\n')
+    T.check("Hello ueber 128 KiB: abgelehnt, Server laeuft weiter", a2 == nil and serverLebt(), tostring(a2):sub(1, 40))
+
+    -- ================= Merkliste und Sperrliste =================
+    T.check("Merkliste: Name mit Zeilenumbruch abgelehnt",
+      tls.merke("a.test\nb.test") == false and not tls.bekannt("b.test") and not tls.bekannt("a.test"))
+    local function liste(datei)
+      local d = fs.open(datei, "r")
+      local t = textutils.unserialize(d.readAll())
+      d.close()
+      return t
+    end
+    local ok501, e501 = tls.sperrlisteUebernehmen(liste("/disk/crl501"))
+    T.check("Sperrliste mit 501 Eintraegen (gueltig unterschrieben) abgelehnt",
+      ok501 == false and tls.sperrlisteNr() == 0, e501)
+    local ok500, e500 = tls.sperrlisteUebernehmen(liste("/disk/crl500"))
+    T.check("Sperrliste mit 500 Eintraegen angenommen", ok500 == true and tls.sperrlisteNr() == 1, e500)
   end)
 end)
