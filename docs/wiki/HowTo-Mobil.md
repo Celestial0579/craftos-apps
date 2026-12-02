@@ -147,9 +147,10 @@ Pocket-Computer noch durch den Zugangspunkt.
 - **Schlüssel (optional):** `schluessel = "…"` in `/etc/zugangspunkt.cfg` und
   derselbe in `/etc/mobil.cfg` (oder je Zugangspunkt
   `schluessel = { ["Halle"] = "…" }`, danach `mobil` neu starten).
-  - Der Schlüssel steht **in Anführungszeichen**. Steht dort etwas anderes,
-    etwa eine Zahl (`schluessel = 1234`), startet der Zugangspunkt nicht und
-    sagt, warum.
+  - Der Schlüssel steht **in Anführungszeichen** und ist nicht leer. Steht
+    dort etwas anderes – eine Zahl (`schluessel = 1234`), `false`, ein leerer
+    Text (`""`) –, startet der Zugangspunkt nicht und sagt, warum. Ohne
+    Schlüssel die Zeile ganz weglassen.
   - Nimm **mindestens 16 zufällige Zeichen**, kein Wort und keine kurze Zahl:
     Wer eine einzige Anmeldung mithört, kann den Schlüssel danach auf seinem
     eigenen Rechner beliebig oft durchprobieren.
@@ -173,7 +174,7 @@ Pocket-Computer noch durch den Zugangspunkt.
 | keine Adresse | Zugangspunkt hörbar, aber kein DHCP-Server in seinem Haus-Netz (Kabelmodem am richtigen Kabel?) |
 | Schluessel fehlt / abgelehnt | Zugangspunkt mit Schlüssel: in `/etc/mobil.cfg` fehlt er oder ist falsch (Grund steht unten auf der Startseite) |
 | Abgelehnt: „ID am Kabel belegt“ | ein Zugangspunkt älterer Version am selben Kabel – alle Zugangspunkte dieses Kabels aktualisieren und neu starten; kommt es danach wieder, stört jemand in Funkreichweite ([Schlüssel](#port-sicherheit-und-schlüssel-am-zugangspunkt)) |
-| Zugangspunkt startet nicht: „schluessel … muss ein Text in Anfuehrungszeichen sein“ | in `/etc/zugangspunkt.cfg` steht der Schlüssel ohne Anführungszeichen (z. B. `schluessel = 1234`) – als Text eintragen: `schluessel = "…"` |
+| Zugangspunkt startet nicht: „schluessel … muss ein Text in Anfuehrungszeichen sein“ | in `/etc/zugangspunkt.cfg` steht der Schlüssel ohne Anführungszeichen (z. B. `schluessel = 1234`), als `false` oder leer (`""`) – als nicht leeren Text eintragen: `schluessel = "…"`, oder die Zeile weglassen (offen) |
 | TLS fehlt: tls_ca.pub | CA-Schlüssel fehlt – eintragen wie unter [Pocket-Computer einrichten](#pocket-computer-einrichten) |
 | tls_ca.pub ungueltig | die Datei enthält nicht genau die 64 Zeichen des Schlüssels (vertippt, Zeichen fehlt) |
 | Anmelden: „TLS: Zertifikat nicht von der CA“ | Schlüssel stammt von einer anderen CA oder ist vertippt – oder jemand in Funkreichweite fälscht Antworten |
