@@ -46,6 +46,63 @@ local function einzeln()
   ok, f = kern.pruefeAuftrag({ kanal = 1 }, kern.auftrag(cfg, "Probe"), {})
   T.check("Sender ohne Schluessel nimmt keine Netz-Durchsagen", ok == false, f)
 
+  -- Pruefbefund q38-3: Felder des signierten Texts eindeutig (richtig signiert,
+  -- trotzdem abgelehnt)
+  local kr = require("ent_krypto")
+  local function signiere(sk, a)
+    a.mac = kr.hmacSha256(sk, kern.auftragsText(a))
+    return a
+  end
+  local m4 = kern.auftrag(cfg, "Probe")
+  m4.text = "Zeile eins\nZeile zwei"
+  ok, f = kern.pruefeAuftrag(cfg, signiere(SCHLUESSEL, m4), {})
+  T.check("Auftrag: Text mit Zeilenumbruch abgelehnt", ok == false and f == "Text ungueltig", f)
+  local m5 = kern.auftrag(cfg, "Probe")
+  m5.nonce, m5.text = m5.nonce .. "\nProbe", "x"
+  ok, f = kern.pruefeAuftrag(cfg, signiere(SCHLUESSEL, m5), {})
+  T.check("Auftrag: Einmalwert nur hexadezimal", ok == false and f == "Einmalwert ungueltig", f)
+  local m6 = kern.auftrag(cfg, "Zeile\neins\tzwei")
+  T.check("Auftrag: Steuerzeichen beim Erstellen ersetzt",
+    m6 ~= nil and m6.text == "Zeile eins zwei" and kern.pruefeAuftrag(cfg, m6, {}) == true, m6 and m6.text)
+
+  -- Pruefbefund q38-4: Schluessel mind. 16 Zeichen
+  local kurz = { kanal = 1, schluessel = string.rep("k", 15) }
+  local genau = { kanal = 1, schluessel = string.rep("k", 16) }
+  local mk, fk = kern.auftrag(kurz, "Probe")
+  ok, f = kern.pruefeAuftrag(kurz, signiere(kurz.schluessel, kern.auftrag(cfg, "Probe")), {})
+  T.check("Schluessel mit 15 Zeichen: kein Auftrag, keine Annahme; 16 gehen",
+    mk == nil and ok == false and kern.pruefeAuftrag(genau, kern.auftrag(genau, "Probe"), {}) == true,
+    tostring(fk) .. " / " .. tostring(f))
+
+  -- Pruefbefund q38-2: eingespeiste Bloecke belegen nur begrenzt Speicher
+  local function anzahl(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+  end
+  local e2 = kern.empfaenger({}, { kanal = 1, lautstaerke = 1 }, { lokal = true })
+  e2.lautsprecher = { probe = { obj = { playAudio = function() return true end } } }
+  local d = string.rep("U", kern.BLOCK_BYTES)
+  local tb = kern.jetzt()
+  local function blk(lauf, seq, zeit)
+    e2:paket({ radio = 1, k = 1, typ = "block", lauf = lauf, seq = seq, zeit = zeit, daten = d })
+  end
+  blk(1, 0, tb + 1500)
+  for i = 1, 3000 do blk(1, 1000000 + i, tb) end
+  T.check("Empfaenger weist 3000 Bloecke weit voraus ab",
+    anzahl(e2.bloecke) == 1 and e2.statistik.abgewiesen == 3000 and e2.hoechste == 0,
+    anzahl(e2.bloecke) .. " gespeichert, " .. e2.statistik.abgewiesen .. " abgewiesen")
+  local altVoraus = kern.ANNAHME_VORAUS_MS
+  kern.ANNAHME_VORAUS_MS = 10 ^ 9
+  for i = 1, 100 do blk(1, i, tb) end
+  kern.ANNAHME_VORAUS_MS = altVoraus
+  T.check("Empfaenger haelt hoechstens 64 Bloecke vor",
+    anzahl(e2.bloecke) == kern.MAX_GESPEICHERT and e2.statistik.abgewiesen == 3037,
+    anzahl(e2.bloecke) .. " gespeichert, " .. e2.statistik.abgewiesen .. " abgewiesen")
+  blk(2, 0, kern.jetzt() + 60000)
+  T.check("Empfaenger: neuer Lauf weit voraus uebernimmt nicht",
+    e2.lauf == 1 and e2.statistik.abgewiesen == 3038, tostring(e2.lauf))
+
   local e = kern.empfaenger({}, { kanal = 2, lautstaerke = 1 }, { lokal = true })
   e:paket({ radio = 1, k = 1, typ = "info", name = "Fremd" })
   e:paket({ radio = 99, k = 2, typ = "info", name = "Zukunft" })
@@ -78,6 +135,44 @@ local function einzeln()
     table.concat(z, " / "))
   local z2 = mock.ausgabe(function() shell.run("/Apps/radio.lua", "durchsage") end)
   T.check("radio durchsage ohne Text zeigt den Aufruf", mock.enthaelt(z2, "Aufruf: radio durchsage"))
+
+  -- Pruefbefund q38-4: Assistent lehnt zu kurze Schluessel ab, "neu" erzeugt
+  -- einen und zeigt ihn genau einmal (danach ist der Bildschirm leer)
+  local h = fs.open(kern.KONFIG, "r")
+  local cfgText = h.readAll()
+  h.close()
+  local gedruckt = {}
+  local altPrint = _G.print
+  _G.print = function(...)
+    local t = {}
+    for i = 1, select("#", ...) do t[#t + 1] = tostring((select(i, ...))) end
+    gedruckt[#gedruckt + 1] = table.concat(t, " ")
+    return altPrint(...)
+  end
+  sleep(0)   -- wartende Ereignisse abholen, bevor die Eingaben eingereiht werden
+  for _, eingabe in ipairs({ "empfaenger", "", "", "zu-kurz", "neu", "", "n" }) do
+    for c in eingabe:gmatch(".") do os.queueEvent("char", c) end
+    os.queueEvent("key", keys.enter, false)
+  end
+  local schirm = {}
+  parallel.waitForAny(function()
+    schirm = mock.ausgabe(function() shell.run("/Apps/radio.lua", "einrichten") end)
+  end, function() sleep(20) end)
+  _G.print = altPrint
+  local neu = kern.ladeKonfig().schluessel
+  h = fs.open(kern.KONFIG, "w")
+  h.write(cfgText)
+  h.close()
+  local gezeigt, zuKurz = 0, false
+  for _, z in ipairs(gedruckt) do
+    if type(neu) == "string" and z:find(neu, 1, true) then gezeigt = gezeigt + 1 end
+    if z:find("Zu kurz", 1, true) then zuKurz = true end
+  end
+  T.check("Assistent: zu kurzer Schluessel abgelehnt, neu = 32 Hex-Zeichen, einmal gezeigt",
+    zuKurz and type(neu) == "string" and #neu == 32 and neu:find("^%x+$") ~= nil and gezeigt == 1
+      and not table.concat(schirm, "\n"):find(neu, 1, true) and mock.enthaelt(schirm, "Gespeichert"),
+    (zuKurz and "zu kurz erkannt" or "zu kurz fehlt") .. ", " .. (type(neu) == "string" and #neu or "-")
+      .. " Zeichen, " .. gezeigt .. "x gezeigt")
 end
 
 -- ================= Durchsagen ueber das Netz =================
@@ -143,6 +238,28 @@ local function pruefeSender(s)
     mm[1] == "Bruecke: snapserver nicht erreichbar" and mm[2] == mm[1] and mm[3] == "nil"
       and mm[4] == "Bruecke liefert ogg" and mm[5] == "Bruecke liefert ogg",
     table.concat(mm, " | "))
+  -- Pruefbefunde q38-1 und q38-6 (Proben am Sender, sender.lua)
+  local q = s.q38 or {}
+  T.check("Bruecke: Kuenstler-Liste mit anderen Eintraegen bricht nichts ab, nur Texte",
+    q.listeOk == true and q.kuenstler == "B" and q.listeLeerOk == true and q.kuenstlerLeer == "nil",
+    tostring(q.kuenstler) .. " / " .. tostring(q.kuenstlerLeer))
+  T.check("Bruecke: kaputte Nachricht verworfen, Audio danach angenommen",
+    q.lesenOk == true and q.ungueltig == 1 and q.empfangen == 3000,
+    tostring(q.ungueltig) .. " ungueltig, " .. tostring(q.empfangen) .. " Byte")
+  local nf = q.nachFehler or {}
+  T.check("Bruecke: Fehler beim Lesen trennt (Anzeige getrennt) und verbindet neu",
+    nf.verbunden == false and nf.meldung == "Bruecke: Verbindung nach Fehler getrennt (kaputt)"
+      and (q.geschlossen or 0) >= 1 and (q.verbindungen or 0) >= 2,
+    tostring(nf.meldung) .. ", " .. tostring(q.verbindungen) .. " Verbindungen")
+  local w = q.wache or {}
+  T.check("Bruecke: Wache startet abgestuerzte Quelle neu, Anzeige getrennt",
+    q.wacheOk == true and q.wacheStarts == 2 and w.verbunden == false
+      and w.meldung == "Bruecke: Quelle neu gestartet (absturz)" and w.neustarts == 1,
+    tostring(w.meldung))
+  T.check("Bruecke: Texte gekuerzt, nur Texte uebernommen",
+    q.fehlerLaenge == #"Bruecke: " + 120 and q.format == "Bruecke liefert unbekanntes Format"
+      and q.name == "nil" and q.nameLaenge == 40,
+    tostring(q.fehlerLaenge) .. " / " .. tostring(q.format) .. " / " .. tostring(q.nameLaenge))
   T.check("radio durchsage --datei am Sender eingereiht",
     type(s.ortsDurchsage) == "string" and s.ortsDurchsage:find("Durchsage eingereiht", 1, true) ~= nil, s.ortsDurchsage)
   local br, st = s.bruecke, s.statistik

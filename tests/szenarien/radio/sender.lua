@@ -1,7 +1,8 @@
 -- Radio-Sender 10.0.0.10 (Szenario "radio"): erzeugt eine lokale DFPWM-
 -- Quelle, ersetzt die Bruecke durch eine WebSocket-Attrappe und startet das
 -- echte Programm "radio sender". Ablauf (t0 = erste Verbindung zur Bruecke):
---   t0 + 7 s   radio durchsage --datei /ansage.dfpwm ... (am Sender selbst)
+--   t0 + 7 s   radio durchsage --datei eins.dfpwm ... (am Sender selbst, relativer
+--              Pfad im Arbeitsverzeichnis /ansagen der Shell)
 --   t0 + 10 s  Bruecke trennt; der Sender verbindet neu, der Strom laeuft weiter
 -- Bericht fuer den Test-Client auf Diskette 1: /disk/sender.txt
 local T = require("t")
@@ -37,7 +38,8 @@ local function ablauf()
   local f = fs.open("/quelle.dfpwm", "wb")
   for _ = 1, 52 do f.write(ton()); sleep(0) end
   f.close()
-  local a = fs.open("/ansage.dfpwm", "wb")
+  fs.makeDir("/ansagen")
+  local a = fs.open("/ansagen/eins.dfpwm", "wb")
   a.write(ton()); a.write(ton()); a.write(ton():sub(1, 1000))
   a.close()
 
@@ -45,7 +47,7 @@ local function ablauf()
   bericht.gong = {}
   for _, b in ipairs(kern.inBloecke(kern.gongPcm())) do bericht.gong[#bericht.gong + 1] = mock.hash(b) end
   bericht.ansage = {}
-  local fa = fs.open("/ansage.dfpwm", "rb")
+  local fa = fs.open("/ansagen/eins.dfpwm", "rb")
   while true do
     local d = fa.read(kern.BLOCK_BYTES)
     if not d then break end
@@ -86,6 +88,83 @@ local function ablauf()
     nach({ typ = "status", spielt = true }),
   }
 
+  -- Pruefbefunde q38 an der Bruecken-Quelle, ohne Netz (vor dem echten Sender)
+  local q = {}
+  bericht.q38 = q
+  local function probeSender(cfg)
+    return setmetatable({ cfg = cfg or { name = "Probe" }, aktiv = true, eingang = {}, rest = "",
+      statistik = { empfangen = 0, verworfen = 0, ungueltig = 0, neustarts = 0 } }, kern.Sender)
+  end
+  -- WebSocket-Attrappe: liefert die Nachrichten der Liste, danach "geschlossen"
+  local function wsAttrappe(liste, beimSchliessen)
+    local i = 0
+    return {
+      receive = function()
+        i = i + 1
+        local n = liste[i]
+        if not n then return nil, "Verbindung geschlossen" end
+        return n[1], n[2]
+      end,
+      send = function() end,
+      close = function() if beimSchliessen then beimSchliessen() end end,
+    }
+  end
+  local block = string.rep("U", kern.BLOCK_BYTES)
+
+  -- 1: Kuenstler-Liste mit Eintraegen, die kein Text sind
+  local s3 = probeSender()
+  q.listeOk = pcall(s3.steuerung, s3, '{"typ":"titel","titel":"T","kuenstler":[true,"B",{"a":1}]}')
+  q.kuenstler = tostring(s3.kuenstler)
+  q.listeLeerOk = pcall(s3.steuerung, s3, '{"typ":"titel","titel":"T","kuenstler":[true]}')
+  q.kuenstlerLeer = tostring(s3.kuenstler)
+
+  -- 1: eine Nachricht, an der die Auswertung scheitert, beendet das Lesen nicht
+  local s4 = probeSender()
+  s4.steuerung = function(self, msg)
+    if msg == "BOOM" then error("boom", 0) end
+    return kern.Sender.steuerung(self, msg)
+  end
+  q.lesenOk = pcall(s4.brueckeLesen, s4, wsAttrappe({ { "BOOM", false }, { block, true } }))
+  q.ungueltig, q.empfangen = s4.statistik.ungueltig, s4.statistik.empfangen
+
+  -- 1: Fehler beim Lesen: Verbindung zu, als getrennt angezeigt, neu verbunden
+  local echtWs = http.websocket
+  local verbindungen, geschlossen = 0, 0
+  http.websocket = function()
+    verbindungen = verbindungen + 1
+    return wsAttrappe({ { block, true } }, function() geschlossen = geschlossen + 1 end)
+  end
+  local s5 = probeSender({ bruecke = URL, name = "Probe" })
+  s5.audio = function() error("kaputt", 0) end
+  parallel.waitForAny(function() s5:brueckeQuelle() end, function()
+    mock.warte(function() return geschlossen >= 1 end, 5)
+    q.nachFehler = { verbunden = s5.verbunden, meldung = tostring(s5.meldung) }
+    mock.warte(function() return verbindungen >= 2 end, 10)
+  end)
+  s5.aktiv = false
+  http.websocket = echtWs
+  q.verbindungen, q.geschlossen = verbindungen, geschlossen
+
+  -- 1: die Wache startet eine abgestuerzte Quelle neu
+  local s6 = probeSender({ bruecke = URL, name = "Probe" })
+  local starts = 0
+  s6.brueckeQuelle = function(self)
+    starts = starts + 1
+    if starts == 1 then self.verbunden = true; error("absturz", 0) end
+    q.wache = { verbunden = self.verbunden, meldung = tostring(self.meldung), neustarts = self.statistik.neustarts }
+  end
+  q.wacheOk = pcall(s6.brueckeWache, s6, 0.1)
+  q.wacheStarts = starts
+
+  -- 6: Texte der Bruecke gekuerzt, nur Texte uebernommen
+  local s7 = probeSender()
+  s7:steuerung(textutils.serializeJSON({ typ = "fehler", text = string.rep("x", 100000) }))
+  q.fehlerLaenge = #tostring(s7.meldung)
+  s7:steuerung('{"typ":"hallo","name":{},"format":{"a":1}}')
+  q.format, q.name = tostring(s7.meldung), tostring(s7.brueckeName)
+  s7:steuerung(textutils.serializeJSON({ typ = "hallo", name = string.rep("n", 100), format = "dfpwm" }))
+  q.nameLaenge = #tostring(s7.brueckeName)
+
   -- erst senden, wenn beide Empfaenger lauschen
   mock.warteAufDatei({ "/disk/bereit1", "/disk/bereit2" }, 120)
 
@@ -98,9 +177,12 @@ local function ablauf()
     end
     mock.schreibe("/disk/plan.txt", { start = t0 })
     mock.warteBisZeit(t0 + 7000)
+    -- relativer Pfad: radio durchsage loest ihn im Arbeitsverzeichnis der Shell auf
+    shell.setDir("ansagen")
     local zeilen = mock.ausgabe(function()
-      shell.run("/Apps/radio.lua", "durchsage", "--datei", "/ansage.dfpwm", "Achtung", "Test", "eins")
+      shell.run("/Apps/radio.lua", "durchsage", "--datei", "eins.dfpwm", "Achtung", "Test", "eins")
     end)
+    shell.setDir("")
     bericht.ortsDurchsage = table.concat(zeilen, " / ")
     mock.warteAufDatei("/disk/stopp", 300)
     local s = _G.__radio_sender

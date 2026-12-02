@@ -38,7 +38,7 @@ Wunsch einen Autostart an (`/startup/50_radio.lua`). Alles steht in
   name = "Radio Nord",
   bruecke = "ws://<bruecken-adresse>:<port>/radio",
   token = "<bruecken-schluessel>",
-  schluessel = "<durchsage-schluessel>",   -- mind. 8 Zeichen, auf Sender und Pult gleich
+  schluessel = "<durchsage-schluessel>",   -- mind. 16 Zeichen, auf Sender und Pult gleich
   ziele = { "255.255.255.255" },   -- Rundsendeziele (siehe unten)
   lautstaerke = 1,                 -- Empfaenger: 0..3
   durchsageLautstaerke = 1,        -- Sender: 0..3
@@ -69,7 +69,12 @@ weitere Netze deren gerichtete Rundsendeadresse eintragen (z. B.
   `ent-krypto` und denselben `schluessel` wie der Sender. Der Auftrag ist
   mit HMAC-SHA256 signiert, hat einen Zeitstempel (±30 s) und einen
   Einmalwert; Wiederholungen, falscher Schlüssel und fremder Kanal werden
-  abgelehnt. Ohne `schluessel` nimmt der Sender keine Netz-Durchsagen an.
+  abgelehnt, ebenso Texte mit Steuerzeichen. Ohne `schluessel` nimmt der
+  Sender keine Netz-Durchsagen an.
+- Der Schlüssel braucht mindestens 16 Zeichen. `radio einrichten` erzeugt
+  mit der Eingabe `neu` einen zufälligen (32 Hex-Zeichen) und zeigt ihn
+  genau einmal an; am Pult denselben eingeben. Sicherer Zufall kommt vom
+  Cryptographic Accelerator, falls angeschlossen.
 - Der Gong läuft als Audio im Strom mit (alle hören ihn gleichzeitig). Bei
   der Brücke als Quelle läuft die Musik darunter weiter, sie wird für die
   Dauer der Durchsage übersprungen statt gestaut.
@@ -164,6 +169,13 @@ Nur genau die Brücke freigeben (Adresse und Port), keine ganzen Netze.
 
 ## Grenzen
 
+- Der Radio-Strom ist nicht signiert: Jeder Computer im Spielnetz kann
+  Musik, Titel und Durchsagetexte an alle Empfänger einspeisen oder den
+  laufenden Strom übernehmen. Der Schlüssel schützt nur das Auslösen einer
+  Durchsage vom Pult aus; auch die Quittung an das Pult ist nicht signiert.
+  Damit eingespeiste Blöcke keinen Speicher füllen, nimmt ein Empfänger nur
+  Blöcke an, die höchstens 5 s im Voraus spielen, und hält höchstens 64
+  Blöcke vor.
 - Die Tests laufen in CraftOS-PC mit einer Lautsprecher-Attrappe, die das
   Puffern von CC: Tweaked nachbildet (CraftOS-PC spielt Audio anders ab).
   Klang und Gleichlauf einmal im Spiel prüfen.

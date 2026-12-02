@@ -36,6 +36,11 @@ K.SPAET_MS     = 100      -- spaetester Zeitpunkt vor Spielzeit fuer playAudio
 K.FRIST_MS     = 250      -- fehlt ein Block so kurz vor seiner Spielzeit: Stille
 K.MAX_VORAUS_MS = 1600    -- so weit im Voraus nimmt ein Lautsprecher Bloecke
 K.LUECKE_BLOECKE = 3      -- so viele fehlende Bloecke werden mit Stille ueberbrueckt
+-- Der Strom ist nicht signiert (docs/radio.md "Grenzen"): Empfaenger halten
+-- den Speicher fuer Bloecke klein, auch wenn jemand Bloecke einspeist.
+K.ANNAHME_VORAUS_MS = 5000 -- Bloecke, die spaeter spielen wuerden, werden abgewiesen
+K.MAX_GESPEICHERT = 64    -- so viele Bloecke wartet ein Empfaenger hoechstens
+K.MIN_SCHLUESSEL = 16     -- Durchsage-Schluessel: Mindestlaenge
 K.INFO_MS      = 2000     -- Info-Rundsendung (Titel, Status)
 K.KONFIG       = "/etc/radio.cfg"
 K.DFPWM_STILLE = string.char(0x55)   -- abwechselnde Bits = Ruhelage
@@ -184,19 +189,26 @@ local function krypto()
   return nil
 end
 
+-- Die Felder werden mit "\n" verbunden. Eindeutig ist das nur, weil kein Feld
+-- einen Zeilenumbruch enthalten kann: Kanal und Zeit sind Zahlen, der
+-- Einmalwert ist hexadezimal, der Text ohne Steuerzeichen (pruefeAuftrag).
 function K.auftragsText(m)
   return table.concat({ "radio-durchsage", tostring(K.PROTOKOLL), tostring(m.k), tostring(m.zeit),
     tostring(m.nonce), tostring(m.text) }, "\n")
 end
 
+function K.schluesselOk(cfg)
+  return type(cfg.schluessel) == "string" and #cfg.schluessel >= K.MIN_SCHLUESSEL
+end
+
 function K.auftrag(cfg, text)
   local kr = krypto()
   if not kr then return nil, "Paket ent-krypto fehlt (update installiere ent-krypto)" end
-  if type(cfg.schluessel) ~= "string" or #cfg.schluessel < 8 then
-    return nil, "Kein Durchsage-Schluessel in " .. K.KONFIG
+  if not K.schluesselOk(cfg) then
+    return nil, "Kein Durchsage-Schluessel (mind. " .. K.MIN_SCHLUESSEL .. " Zeichen) in " .. K.KONFIG
   end
   local m = { radio = K.PROTOKOLL, typ = "auftrag", k = cfg.kanal, zeit = jetzt(),
-              nonce = kr.randomHex(8), text = tostring(text):sub(1, 200) }
+              nonce = kr.randomHex(8), text = (tostring(text):gsub("%c", " ")):sub(1, 200) }
   m.mac = kr.hmacSha256(cfg.schluessel, K.auftragsText(m))
   return m
 end
@@ -204,15 +216,19 @@ end
 -- gesehen = Tabelle nonce -> Zeit (Wiederholschutz, vom Aufrufer gehalten)
 function K.pruefeAuftrag(cfg, m, gesehen)
   if type(m) ~= "table" or m.typ ~= "auftrag" then return false, "kein Auftrag" end
-  if type(cfg.schluessel) ~= "string" or #cfg.schluessel < 8 then
+  if not K.schluesselOk(cfg) then
     return false, "Sender nimmt keine Netz-Durchsagen an"
   end
   local kr = krypto()
   if not kr then return false, "ent_krypto fehlt am Sender" end
   if m.k ~= cfg.kanal then return false, "falscher Kanal" end
-  if type(m.text) ~= "string" or #m.text == 0 or #m.text > 200 then return false, "Text ungueltig" end
+  if type(m.text) ~= "string" or #m.text == 0 or #m.text > 200 or m.text:find("%c") then
+    return false, "Text ungueltig"
+  end
   if not zahl(m.zeit) or math.abs(jetzt() - m.zeit) > 30000 then return false, "Zeitstempel ungueltig" end
-  if type(m.nonce) ~= "string" or #m.nonce < 8 or #m.nonce > 64 then return false, "Einmalwert ungueltig" end
+  if type(m.nonce) ~= "string" or #m.nonce < 8 or #m.nonce > 64 or not m.nonce:find("^%x+$") then
+    return false, "Einmalwert ungueltig"
+  end
   if gesehen[m.nonce] then return false, "Wiederholung" end
   if type(m.mac) ~= "string" or not kr.constEq(m.mac, kr.hmacSha256(cfg.schluessel, K.auftragsText(m))) then
     return false, "Signatur falsch"
@@ -277,7 +293,8 @@ function K.sender(ip, cfg, opt)
     titel = nil, kuenstler = nil, album = nil,
     lst = 1, stumm = false, spielt = nil,
     status = "aus", verbunden = false, meldung = nil, brueckeName = nil,
-    statistik = { gesendet = 0, verworfen = 0, unterlaeufe = 0, laeufe = 0, empfangen = 0, durchsagen = 0 },
+    statistik = { gesendet = 0, verworfen = 0, unterlaeufe = 0, laeufe = 0, empfangen = 0, durchsagen = 0,
+                  ungueltig = 0, neustarts = 0 },
     aktiv = true, infoNeu = true,
   }, Sender)
   S.udp = ip.udp()
@@ -323,16 +340,27 @@ function Sender:audio(daten)
   os.queueEvent("radio_wecken")
 end
 
--- Textnachricht der Bruecke (JSON)
+-- Textnachricht der Bruecke (JSON). Texte daraus nur gekuerzt uebernehmen,
+-- Felder mit unerwartetem Typ zaehlen als fehlend.
 function Sender:steuerung(text)
   local m = jsonLesen(text)
   if not m then return end
   if m.typ == "hallo" then
-    self.brueckeName = type(m.name) == "string" and m.name or nil
-    if m.format and m.format ~= "dfpwm" then self.meldung = "Bruecke liefert " .. tostring(m.format) end
+    self.brueckeName = kurztext(m.name, 40)
+    if m.format ~= nil and m.format ~= "dfpwm" then
+      self.meldung = "Bruecke liefert " .. (kurztext(m.format, 20) or "unbekanntes Format")
+    end
   elseif m.typ == "titel" then
+    -- Text oder Liste von Texten (mehrere Kuenstler); andere Eintraege fallen weg
     local function txt(v)
-      if type(v) == "table" then v = table.concat(v, ", ") end
+      if type(v) == "table" then
+        local teile = {}
+        for _, w in ipairs(v) do
+          if type(w) == "string" and w ~= "" then teile[#teile + 1] = w end
+          if #teile >= 8 then break end
+        end
+        v = table.concat(teile, ", ")
+      end
       if type(v) ~= "string" or v == "" then return nil end
       return v:sub(1, 120)
     end
@@ -353,7 +381,7 @@ function Sender:steuerung(text)
     end
     self.infoNeu = true
   elseif m.typ == "fehler" then
-    self.meldung = BRUECKE_FEHLER .. tostring(m.text)
+    self.meldung = BRUECKE_FEHLER .. (kurztext(m.text, 120) or "unbekannter Fehler")
   end
   os.queueEvent("radio_wecken")
 end
@@ -456,6 +484,31 @@ function Sender:takt()
   end
 end
 
+-- Von der Bruecke lesen, bis die Verbindung endet oder haengt. Eine
+-- Nachricht, an der die Auswertung scheitert, wird gezaehlt und verworfen.
+function Sender:brueckeLesen(ws)
+  local letzte, letzterStand = jetzt(), 0
+  while self.aktiv do
+    local ok, msg, zusatz = pcall(ws.receive, 1)
+    if not ok then return end                          -- Zugriff auf geschlossene Verbindung
+    if msg == nil then
+      if zusatz ~= nil and zusatz ~= "Timed out" then return end   -- geschlossen
+      if jetzt() - letzte > 20000 then return end     -- haengt: neu verbinden
+    else
+      letzte = jetzt()
+      if zusatz == true then
+        self:audio(msg)
+      elseif not pcall(self.steuerung, self, msg) then
+        self.statistik.ungueltig = self.statistik.ungueltig + 1
+      end
+    end
+    if jetzt() - letzterStand >= 2000 then
+      letzterStand = jetzt()
+      pcall(ws.send, jsonText({ typ = "stand", puffer = #self.eingang }))
+    end
+  end
+end
+
 -- Quelle: Radio-Bruecke per WebSocket (Adresse + Schluessel nur aus /etc/radio.cfg)
 function Sender:brueckeQuelle()
   local pause = 2
@@ -483,29 +536,38 @@ function Sender:brueckeQuelle()
       self.infoNeu = true
       pcall(ws.send, jsonText({ typ = "hallo", protokoll = K.PROTOKOLL, rolle = "sender",
                                 name = self.cfg.name, version = K.VERSION }))
-      local letzte, letzterStand = jetzt(), 0
-      while self.aktiv do
-        local ok, msg, zusatz = pcall(ws.receive, 1)
-        if not ok then break end                         -- Zugriff auf geschlossene Verbindung
-        if msg == nil then
-          if zusatz ~= nil and zusatz ~= "Timed out" then break end   -- geschlossen
-          if jetzt() - letzte > 20000 then break end    -- haengt: neu verbinden
-        else
-          letzte = jetzt()
-          if zusatz == true then self:audio(msg) else self:steuerung(msg) end
-        end
-        if jetzt() - letzterStand >= 2000 then
-          letzterStand = jetzt()
-          pcall(ws.send, jsonText({ typ = "stand", puffer = #self.eingang }))
-        end
-      end
+      -- Auch nach einem Fehler beim Lesen: Verbindung schliessen, als getrennt
+      -- anzeigen und neu verbinden
+      local ok, fehler = pcall(self.brueckeLesen, self, ws)
       pcall(ws.close)
       self.verbunden = false
       self.infoNeu = true
-      self.meldung = "Verbindung zur Bruecke getrennt"
+      if ok then
+        self.meldung = "Verbindung zur Bruecke getrennt"
+      elseif fehler == "Terminated" then
+        error(fehler, 0)
+      else
+        self.meldung = BRUECKE_FEHLER .. "Verbindung nach Fehler getrennt (" .. tostring(fehler):sub(1, 60) .. ")"
+      end
     end
     sleep(pause)
     pause = math.min(60, pause * 2)
+  end
+end
+
+-- Wache um die Bruecken-Quelle: endet sie mit einem Fehler, gilt die Bruecke
+-- als getrennt und die Quelle startet nach einer Pause neu, statt still zu
+-- stehen, waehrend die Anzeige noch "verbunden" sagt.
+function Sender:brueckeWache(pause_s)
+  while self.aktiv do
+    local ok, fehler = pcall(self.brueckeQuelle, self)
+    self.verbunden = false
+    self.infoNeu = true
+    if ok then return end            -- keine Adresse / kein HTTP: Meldung steht schon
+    if fehler == "Terminated" then error(fehler, 0) end
+    self.meldung = BRUECKE_FEHLER .. "Quelle neu gestartet (" .. tostring(fehler):sub(1, 60) .. ")"
+    self.statistik.neustarts = self.statistik.neustarts + 1
+    sleep(pause_s or 5)
   end
 end
 
@@ -558,7 +620,7 @@ function Sender:starte()
   local ip = self.ip
   ip.prozess(function() self:takt() end, "radio-takt")
   if self.quelle == "bruecke" then
-    ip.prozess(function() self:brueckeQuelle() end, "radio-bruecke")
+    ip.prozess(function() self:brueckeWache() end, "radio-bruecke")
   elseif self.quelle == "datei" then
     ip.prozess(function() self:dateiQuelle(self.opt.datei) end, "radio-datei")
   elseif self.quelle == "ton" then
@@ -592,7 +654,7 @@ function K.empfaenger(ip, cfg, opt)
     hoechste = nil, endeSeq = nil, dekoder = nil, dekodiertBis = nil,
     lautsprecher = {}, timer = {}, wecker = {},
     info = nil, infoZeit = 0, durchsage = nil,
-    statistik = { bloecke = 0, gespielt = 0, stille = 0, neuSync = 0, verworfen = 0, fehler = 0 },
+    statistik = { bloecke = 0, gespielt = 0, stille = 0, neuSync = 0, verworfen = 0, fehler = 0, abgewiesen = 0 },
     verlauf = opt.verlauf,
   }, Empfaenger)
   E:lautsprecherSuchen()
@@ -671,7 +733,14 @@ function Empfaenger:paket(m)
     if type(lauf) == "number" then lauf = zahl(lauf) elseif type(lauf) ~= "string" then lauf = nil end
     if type(m.daten) ~= "string" or #m.daten ~= K.BLOCK_BYTES or not zahl(m.seq) or m.seq % 1 ~= 0
       or not zahl(m.zeit) or lauf == nil or self.alteLaeufe[lauf] then return end
-    if lauf ~= self.lauf then self:neuerLauf(lauf, m.seq, m.zeit) end
+    -- Spielzeit zu weit voraus (neuer Lauf: sein Anker): abweisen, damit
+    -- eingespeiste Bloecke weder Speicher belegen noch einen Lauf uebernehmen
+    local neu = lauf ~= self.lauf
+    if (neu and m.zeit or self:zeitVon(m.seq)) - jetzt() > K.ANNAHME_VORAUS_MS then
+      self.statistik.abgewiesen = self.statistik.abgewiesen + 1
+      return
+    end
+    if neu then self:neuerLauf(lauf, m.seq, m.zeit) end
     self.statistik.bloecke = self.statistik.bloecke + 1
     if not self.hoechste or m.seq > self.hoechste then self.hoechste = m.seq end
     if self:anzahlLautsprecher() == 0 then return end      -- nur Anzeige
@@ -679,14 +748,21 @@ function Empfaenger:paket(m)
       self.statistik.verworfen = self.statistik.verworfen + 1
       return
     end
-    self.bloecke[m.seq] = { daten = m.daten, lst = klemme(zahl(m.lst) or 1, 0, 3) }
     -- Liegengebliebenes wegwerfen (Spielzeit vorbei, nie gebraucht)
     local grenze = jetzt() - 2000
+    local anzahl = 0
     for s in pairs(self.bloecke) do
-      if self:zeitVon(s) < grenze then self.bloecke[s] = nil end
+      if self:zeitVon(s) < grenze then self.bloecke[s] = nil else anzahl = anzahl + 1 end
     end
     for s in pairs(self.pcm) do
       if self:zeitVon(s) < grenze then self.pcm[s], self.lstVon[s] = nil, nil end
+    end
+    if self.bloecke[m.seq] == nil and anzahl >= K.MAX_GESPEICHERT then
+      self.statistik.abgewiesen = self.statistik.abgewiesen + 1
+      return
+    end
+    if self:zeitVon(m.seq) >= grenze then
+      self.bloecke[m.seq] = { daten = m.daten, lst = klemme(zahl(m.lst) or 1, 0, 3) }
     end
     os.queueEvent("radio_paket")
   elseif m.typ == "ende" then

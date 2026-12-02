@@ -218,7 +218,7 @@ end
 -- ================= Durchsage =================
 local function durchsage()
   local datei, von = nil, 2
-  if args[2] == "--datei" then datei, von = args[3], 4 end
+  if args[2] == "--datei" then datei, von = args[3] and shell.resolve(args[3]), 4 end
   local text = table.concat(args, " ", von)
   if text == "" then
     print("Aufruf: radio durchsage [--datei <pfad.dfpwm>] <text>")
@@ -243,6 +243,9 @@ local function durchsage()
 end
 
 -- ================= Einrichten =================
+-- Zeitpunkte der Eingaben: zusaetzlicher Zufall fuer einen neuen Schluessel
+local tippzeiten = {}
+
 local function frage(text, vorgabe, ersatz)
   farbe(colors.yellow)
   write(text)
@@ -252,8 +255,51 @@ local function frage(text, vorgabe, ersatz)
   farbe(colors.white)
   write(": ")
   local a = read(ersatz)
+  tippzeiten[#tippzeiten + 1] = os.epoch("utc") .. "/" .. os.clock()
   if a == "" then return vorgabe end
   return a
+end
+
+-- Neuer Durchsage-Schluessel: 32 Hex-Zeichen aus ent_krypto (sicherer Zufall
+-- mit Cryptographic Accelerator, sonst Zeit, Zaehler und math.random), dazu
+-- die Zeitpunkte der Eingaben im Assistenten
+local function neuerSchluessel()
+  local ok, kr = pcall(require, "ent_krypto")
+  if not (ok and type(kr) == "table" and kr.randomHex and kr.sha256) then return nil end
+  return kr.sha256(kr.randomHex(32) .. ":" .. table.concat(tippzeiten, ":"), 0):sub(1, 32)
+end
+
+-- Fragt bis zu einer gueltigen Antwort: mind. kern.MIN_SCHLUESSEL Zeichen,
+-- "neu" erzeugt einen Schluessel und zeigt ihn genau einmal, "-" = aus
+local function frageSchluessel()
+  print("Durchsagen ueber das Netz brauchen auf Sender und Pult")
+  print("denselben Schluessel, mind. " .. kern.MIN_SCHLUESSEL .. " Zeichen.")
+  print("neu = zufaellig erzeugen, - = aus, leer = "
+    .. (cfg.schluessel and "unveraendert" or "aus"))
+  while true do
+    local sk = frage("Durchsage-Schluessel", cfg.schluessel, "*")
+    if sk == nil or sk == "-" then return nil end
+    if sk == "neu" then
+      sk = neuerSchluessel()
+      if sk then
+        print("Neuer Schluessel (nur jetzt sichtbar, am Pult")
+        print("bei radio einrichten genauso eingeben):")
+        farbe(colors.lime)
+        print(sk)
+        farbe(colors.white)
+        write("Notiert? Enter leert den Bildschirm.")
+        read()
+        term.clear()
+        term.setCursorPos(1, 1)
+        return sk
+      end
+      printError("Paket ent-krypto fehlt (update installiere ent-krypto).")
+    elseif #sk >= kern.MIN_SCHLUESSEL then
+      return sk
+    else
+      printError("Zu kurz: mind. " .. kern.MIN_SCHLUESSEL .. " Zeichen.")
+    end
+  end
 end
 
 local function einrichten()
@@ -282,10 +328,7 @@ local function einrichten()
   else
     cfg.lautstaerke = math.max(0, math.min(3, tonumber(frage("Lautstaerke 0..3", cfg.lautstaerke)) or 1))
   end
-  print("Durchsagen ueber das Netz brauchen auf Sender und Pult")
-  print("denselben Schluessel (mind. 8 Zeichen, leer = aus).")
-  local sk = frage("Durchsage-Schluessel", cfg.schluessel, "*")
-  cfg.schluessel = (sk and #sk >= 8) and sk or nil
+  cfg.schluessel = frageSchluessel()
   kern.speichereKonfig(cfg)
   print("Gespeichert in " .. kern.KONFIG)
   local auto = frage("Beim Start automatisch starten? (j/n)", "n")
