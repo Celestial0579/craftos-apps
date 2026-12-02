@@ -3,8 +3,8 @@
 -- install (51x19), update liste auf Pocket-Groesse (26x20), eine Turtle ohne
 -- Farbe (39x13), sehr kleine Fenster, update leise und Strg+T. Dazu: install
 -- <paket> und update installiere/entferne/test auf einem neuen Geraet zeigen
--- keine Liste. Tastatur und Maus kommen per os.queueEvent, geprueft wird der
--- Fensterinhalt.
+-- keine Liste, ein Tippfehler aendert nichts, update liste text gibt nur aus.
+-- Tastatur und Maus kommen per os.queueEvent, geprueft wird der Fensterinhalt.
 local T = require("t")
 
 local REPO = "Celestial0579/craftos-apps"
@@ -266,6 +266,23 @@ local function sauber(win)
   return true
 end
 
+-- Ausgabe von "update liste text": je Paket eine Zeile "[x] name - text",
+-- angekreuzt wie soll, dazu die Hinweiszeile (Fenster breit genug, kein Umbruch)
+local function textListe(win, soll)
+  local _, h = win.getSize()
+  local da = {}
+  for y = 1, h do da[(text(win, y):gsub("%s+$", ""))] = true end
+  local fehlt = {}
+  for _, n in ipairs(namen) do
+    local z = ((soll[n] and "[x] " or "[ ] ") .. n .. " - " .. (pakete[n].text or "")):gsub("%s+$", "")
+    if not da[z] then fehlt[#fehlt + 1] = z end
+  end
+  if not da["Dazunehmen: update installiere <paket>, entfernen: update entferne <paket>"] then
+    fehlt[#fehlt + 1] = "Hinweiszeile fehlt"
+  end
+  return #fehlt == 0, table.concat(fehlt, "; ")
+end
+
 local function nurSchwarzWeiss(win)
   local _, h = win.getSize()
   for y = 1, h do
@@ -407,6 +424,7 @@ end
 -- 3) update liste, nur ansehen: Enter ohne Aenderung laedt nichts
 local function listeAnsehen(vorher)
   local win = fenster(51, 19, true)
+  win.setCursorBlink(true)   -- blinkt vorher: nach der Liste wieder blinkend
   local d0 = downloads
   local erg = lauf(win, function()
     warteBis(function() return text(win, 1):find("Pakete ([x] = installiert)", 1, true) ~= nil end)
@@ -415,6 +433,19 @@ local function listeAnsehen(vorher)
   T.check("update liste ohne Aenderung: kein Abgleich", erg == true and downloads == d0
     and bildText(win):find("Keine Aenderung.", 1, true) ~= nil, bildText(win))
   T.check("update liste ohne Aenderung: Auswahl bleibt", gleicheMenge(gespeichert(), vorher), alsText(gespeichert()))
+  T.check("update liste: Cursor blinkt danach wie vorher", win.getCursorBlink() == true)
+end
+
+-- 3b) update liste text: nur ausgeben, angekreuzt wie gespeichert, ohne Eingabe
+local function listeAlsText(vorher)
+  local win = fenster(200, 60, true)
+  local d0 = downloads
+  local erg = lauf(win, function() end, "/Apps/update.lua", "liste", "text")
+  local ok, fehlt = textListe(win, menge(vorher))
+  T.check("update liste text: wartet nicht, [x] = gespeicherte Auswahl", erg == true and ok,
+    tostring(erg) .. " " .. fehlt)
+  T.check("update liste text: nichts geladen, Auswahl bleibt", downloads == d0
+    and gleicheMenge(gespeichert(), vorher), alsText(gespeichert()))
 end
 
 -- 4) Turtle 39x13 ohne Farbe, nur Tastatur
@@ -502,14 +533,34 @@ local function ohneListe()
   T.check("update entferne: leere Auswahl", gleicheMenge(gespeichert(), {}), alsText(gespeichert()))
   pruefeDateien("update entferne: nur die Basis", {})
 
-  -- update test zeigt nur an und merkt sich nichts (hohes Fenster: ganze Ausgabe)
+  -- Tippfehler, liste text und test auf neuem Geraet: nichts geladen, nichts
+  -- gemerkt; danach fragt update ohne Befehl noch wie beim ersten Start
   neuesGeraet(true)
-  win = fenster(51, 60, true)
   local d0 = downloads
+  local function nichtsGemerkt(name)
+    T.check(name .. ": nichts geladen, nichts gespeichert", downloads == d0 and gespeichert() == nil
+      and not fs.exists("/Apps/.update_stand"), (downloads - d0) .. " geladen, Auswahl " .. alsText(gespeichert()))
+  end
+
+  win = fenster(51, 19, true)
+  erg = lauf(win, function() end, "/Apps/update.lua", "instaliere", namen[1])
+  keineListe("Tippfehler instaliere", win, erg)
+  T.check("Tippfehler: Unbekannter Befehl", bildText(win):find("Unbekannter Befehl: instaliere", 1, true) ~= nil,
+    bildText(win))
+  nichtsGemerkt("Tippfehler")
+
+  win = fenster(200, 60, true)
+  erg = lauf(win, function() end, "/Apps/update.lua", "liste", "text")
+  local ok, fehlt = textListe(win, {})
+  T.check("update liste text auf neuem Geraet: wartet nicht, kein Paket angekreuzt", erg == true and ok,
+    tostring(erg) .. " " .. fehlt)
+  nichtsGemerkt("update liste text")
+
+  -- update test zeigt nur an (hohes Fenster: ganze Ausgabe)
+  win = fenster(51, 60, true)
   erg = lauf(win, function() end, "/Apps/update.lua", "test")
   keineListe("update test", win, erg)
-  T.check("update test: nichts geladen, nichts gespeichert", downloads == d0 and gespeichert() == nil
-    and not fs.exists("/Apps/.update_stand"), (downloads - d0) .. " geladen, Auswahl " .. alsText(gespeichert()))
+  nichtsGemerkt("update test")
   -- Wortlaut je nach Updater-Stand ("Stand im Repo: abc..." oder "Stand abc... von GitHub")
   local bt = bildText(win)
   T.check("update test: zeigt Stand und Pakete", bt:find(SHA:sub(1, 7), 1, true) ~= nil
@@ -526,7 +577,7 @@ local function ohneListe()
   end, "/Apps/update.lua")
   local vor, soll = vorschlag("erweitert"), {}
   for _, n in ipairs(namen) do if vor[n] then soll[#soll + 1] = n end end
-  T.check("nach update test fragt update noch wie beim ersten Start", erg == true and listen == 1
+  T.check("danach fragt update noch wie beim ersten Start", erg == true and listen == 1
     and gleicheMenge(gespeichert(), soll), listen .. " Listen, " .. alsText(gespeichert()))
   pruefeDateien("nach update test: Vorschlag geladen", soll)
 end
@@ -617,6 +668,7 @@ T.lauf(function()
     local auswahl = ersterStart()
     auswahl = listeAendern(auswahl)
     listeAnsehen(auswahl)
+    listeAlsText(auswahl)
     turtleOhneFarbe()
     leise()
     ohneListe()

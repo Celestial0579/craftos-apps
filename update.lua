@@ -7,6 +7,7 @@
 --
 --   update                    - gewaehlte Pakete abgleichen
 --   update liste              - Pakete ansehen und an-/abwaehlen (x = installiert)
+--   update liste text         - Pakete nur ausgeben, ohne Eingabe (fuer Skripte)
 --   update installiere <p..>  - Pakete dazunehmen (Abhaengigkeiten kommen mit)
 --   update entferne <p..>     - Pakete wieder entfernen
 --   update installiere alles  - alles
@@ -17,7 +18,8 @@
 -- Beim ersten Start (update ohne Befehl oder update liste) fragt der
 -- Updater, welche Pakete dieser Computer bzw. diese Turtle braucht, und
 -- schlaegt passende vor. installiere, entferne und test fragen nie, auf
--- einem neuen Geraet beginnen sie mit leerer Auswahl. Geladen werden nur die
+-- einem neuen Geraet beginnen sie mit leerer Auswahl; ein unbekannter Befehl
+-- aendert dort nichts. Geladen werden nur die
 -- gewaehlten Pakete samt ihren Abhaengigkeiten (Paketliste: pakete.lua im
 -- Repo). Er loescht nur Dateien, die er selbst installiert hat - eigene
 -- Programme in /Apps bleiben. Einstellungen und Spielstaende liegen
@@ -190,12 +192,14 @@ local function auswahlListe(frage, eintraege, gewaehlt, enterText)
     for i, t in ipairs(b.fuss) do zeile(b.h - #b.fuss + i, t, colors.white, FUSS, b.w) end
   end
 
-  -- Bildschirm sauber hinterlassen
+  -- Bildschirm sauber hinterlassen, Cursor blinkt danach wie vorher
+  local blinkBekannt, blinkVorher = pcall(term.getCursorBlink)
   local function schluss()
     term.setTextColor(colors.white)
     term.setBackgroundColor(colors.black)
     term.clear()
     term.setCursorPos(1, 1)
+    if blinkBekannt then term.setCursorBlink(blinkVorher == true) end
   end
 
   term.setCursorBlink(false)
@@ -381,7 +385,25 @@ local function paketListe(frage, gewaehlt, enterText)
   return t
 end
 
--- Rueckgabe: Auswahl, dazu true, wenn die Liste gezeigt wurde
+-- update liste text: Pakete nur ausgeben wie frueher (fuer Skripte und Logs)
+local function paketText(gewaehlt)
+  local an = {}
+  for _, n in ipairs(gewaehlt) do an[n] = true end
+  for _, n in ipairs(sichtbarePakete()) do
+    print((an[n] and "[x] " or "[ ] ") .. n .. " - " .. (pakete[n].text or ""))
+  end
+  print("Dazunehmen: update installiere <paket>, entfernen: update entferne <paket>")
+end
+
+-- Befehle, die bis hierher kommen (auto endet vorher). Andere Woerter sind
+-- Tippfehler. NUR_ANZEIGE (und liste text) gleicht nicht ab und merkt sich
+-- beim ersten Start keine Auswahl, damit "update" danach noch fragt.
+local BEFEHLE = { liste = true, installiere = true, entferne = true, test = true, aufraeumen = true, leise = true }
+local NUR_ANZEIGE = { test = true, aufraeumen = true }
+local listeText = befehl == "liste" and args[2] == "text"
+
+-- Rueckgabe: Auswahl, dazu true, wenn die Liste gezeigt wurde;
+-- nil bei einem unbekannten Befehl auf einem neuen Geraet
 local function ersteAuswahl()
   -- Umstieg vom alten Updater (alles installiert): behalten, was da ist
   if next(stand) then
@@ -394,9 +416,11 @@ local function ersteAuswahl()
     print("Umstellung auf Pakete: behalte " .. #t .. " Pakete (update liste / update entferne ...).")
     return t
   end
+  -- Tippfehler wie "update instaliere holz": nichts merken, nichts abgleichen
+  if befehl and not BEFEHLE[befehl] then return nil end
   -- Gefragt wird nur bei "update" ohne Befehl und bei "update liste".
-  -- installiere/entferne/test, leise usw. beginnen leer und warten nie.
-  if befehl and befehl ~= "liste" then return {} end
+  -- installiere/entferne/test, leise, liste text beginnen leer und warten nie.
+  if befehl and (befehl ~= "liste" or listeText) then return {} end
   local frage = "Welche Pakete braucht " .. (turtle and "diese Turtle" or "dieser Computer") .. "?"
   return paketListe(frage, vorschlag(), "installieren"), true
 end
@@ -409,9 +433,13 @@ end
 local gefragt = false   -- Auswahlliste lief in diesem Aufruf schon
 if not auswahl then
   auswahl, gefragt = ersteAuswahl()
-  -- test und aufraeumen gleichen nicht ab und merken sich nichts:
-  -- der naechste Start ohne Befehl fragt dann noch
-  if befehl ~= "test" and befehl ~= "aufraeumen" then speichere(AUSWAHL, auswahl) end
+  if not auswahl then
+    printError("Unbekannter Befehl: " .. befehl .. " - nichts geaendert.")
+    print("Moeglich: update, update liste, update installiere <paket>, update entferne <paket>, update test")
+    return
+  end
+  -- Nur-Anzeige-Befehle merken sich nichts: der naechste Start ohne Befehl fragt dann noch
+  if not (NUR_ANZEIGE[befehl] or listeText) then speichere(AUSWAHL, auswahl) end
 end
 
 if befehl == "installiere" or befehl == "entferne" then
@@ -432,6 +460,11 @@ end
 
 -- Liste zum Ansehen und Aendern: Enter speichert und gleicht gleich ab, ohne
 -- Aenderung endet es hier. Direkt nach der ersten Auswahl nicht noch einmal.
+-- "update liste text" gibt die Pakete nur aus und aendert nichts.
+if listeText then
+  paketText(auswahl)
+  return
+end
 if befehl == "liste" and not gefragt then
   local neu = paketListe("Pakete ([x] = installiert)", auswahl, "uebernehmen")
   -- Namen, die nicht (mehr) in der Liste stehen, nicht stillschweigend verwerfen

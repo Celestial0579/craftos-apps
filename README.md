@@ -21,6 +21,7 @@ schaltet das ab).
 | Befehl | Wirkung |
 |---|---|
 | `update liste` | Pakete ansehen und an-/abwählen, `[x]` = installiert |
+| `update liste text` | Pakete nur auflisten, ohne Eingabe (für Skripte) |
 | `update installiere holz bergbau` | Pakete dazunehmen |
 | `update entferne holz` | Paket entfernen |
 | `update installiere alles` | alles |
