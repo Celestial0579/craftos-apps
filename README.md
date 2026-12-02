@@ -110,12 +110,21 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `zugangspunkt.lua` | Funk-Zugangspunkt für Pocket-Computer (Kabel- + Funk-/Endermodem), reicht nur TLS weiter | `zugangspunkt [name]` |
 | `tlsfilter.lua` | Über Funk nur TLS, DNS, DHCP, ARP und ping (Pocket und Zugangspunkt) | `require("tlsfilter")` |
 | `netzassistent.lua` | Rolle wählen (Benutzer, DNS, DHCP, Web, Mail, Router), Konfiguration + Autostart schreiben, Verbindung testen | `netzassistent` |
+| `radio.lua`, `radio_kern.lua` | Radio: Sender, Empfänger (zeitgleich auf allen Lautsprechern), Durchsagen mit Gong | `radio einrichten`, `radio sender`, `radio empfaenger`, `radio durchsage <text>` |
 
 Am einfachsten richtet man jeden Computer mit `netzassistent` ein: er
 schreibt `/etc/netz.cfg` und trägt Server in `/startup/50_netz.lua` ein,
 damit sie nach jedem Neustart wieder laufen.
 
 Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
+
+### Radio
+
+`radio` verteilt Musik (DFPWM, von der Radio-Brücke per WebSocket, aus
+einer Datei oder als Testton) per Rundsendung an alle Empfänger; alle
+Lautsprecher spielen im selben Takt, Monitore zeigen Titel und
+Durchsagen. Einrichtung, Protokoll und die nötige Server-Freigabe für die
+Brücke: [docs/radio.md](docs/radio.md).
 
 ### Internet aus mehreren Basen
 
@@ -332,9 +341,14 @@ Verhalten im Spiel muss einmal dort geprüft werden.
 
 ```
 python tests/run.py --craftos "C:\Pfad\zu\CraftOS-PC_console.exe"
-python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb, tlsdienste, gitspiegel)
+python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb, tlsdienste, gitspiegel, mobile, radio)
 python tests/run.py gitspiegel          # einzelnes Szenario
 ```
+
+Das Szenario `radio` ersetzt Lautsprecher und Radio-Brücke durch
+Attrappen (`tests/lib/mock_radio.lua`): ein Sender, zwei Empfänger mit drei
+Lautsprechern und ein Pult prüfen Gleichlauf, Lücken, Durchsagen,
+Neuverbindung und kaputte Pakete.
 
 Die Tests laufen auch automatisch bei jedem Push (GitHub Actions).
 

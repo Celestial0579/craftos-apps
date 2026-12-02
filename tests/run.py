@@ -115,6 +115,12 @@ SZENARIEN = {
         (10, "szenarien/mobile/ap_c.lua"),
         (11, "szenarien/mobile/pocket.lua"),
     ],
+    "radio": [
+        (0, "szenarien/radio/sender.lua"),
+        (1, "szenarien/radio/empfaenger.lua"),
+        (2, "szenarien/radio/empfaenger.lua"),
+        (3, "szenarien/radio/client.lua"),
+    ],
 }
 
 PACKAGE_PATH = ("?;?.lua;?/init.lua;/rom/modules/main/?;/rom/modules/main/?.lua;"
