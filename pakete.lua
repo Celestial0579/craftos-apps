@@ -6,7 +6,7 @@
 --   dateien  = Dateien des Pakets (landen in /Apps)
 --   braucht  = Pakete, die automatisch mitkommen
 --   intern   = true: Bibliothek, wird nicht in der Auswahl angezeigt
---   geraet   = "turtle" / "computer" / "erweitert": Vorschlag beim ersten Start
+--   geraet   = "turtle" / "computer" / "erweitert" / "pocket": Vorschlag beim ersten Start
 
 return {
   basis = {
@@ -56,6 +56,17 @@ return {
   desktop = {
     text = "Desktop (Fenster, Maus - erweiterter Computer)", geraet = "erweitert",
     dateien = { "desktop.lua" },
+  },
+
+  -- Pocket-Computer
+  mobil = {
+    text = "Mobil (Funknetz, Anmeldung, Dateien, KI)", geraet = "pocket",
+    dateien = { "mobil.lua", "mobilnetz.lua" },
+    braucht = { "netz-basis", "ad-basis", "smb-client", "ai-client" },
+  },
+  zugangspunkt = {
+    text = "Funk-Zugangspunkt fuer Pocket-Computer",
+    dateien = { "zugangspunkt.lua" },
   },
 
   -- Internet

@@ -1,0 +1,253 @@
+-- Pocket-Computer mit Funkmodem: echtes mobil.lua mit simulierter Bedienung.
+-- Die "Luft" (Computer 0) bestimmt, welche Zugangspunkte er hoert:
+--   x = 0    nur Zentrale        x = 55   beide (Ueberlappung)
+--   x = 150  nur Aussenposten    x = 400  keiner
+-- Danach Endermodem (ueberall Empfang). Server: DNS, DC, SMB, AI in der
+-- Zentrale (10.0.0.0/24), der Aussenposten (10.1.0.0/24) haengt am Router.
+local T = require("t")
+periphemu.create("back", "modem", 33)
+peripheral.call("back", "open", 6599)
+T.datei("/etc/ad.cfg", { domain = "ad.local", dcHost = "dc.ad.local", dcPort = 389 })
+
+-- CraftOS-PC hat keine pocket-API: equipBack tauscht hier das Funkmodem
+-- gegen ein Endermodem "aus dem Inventar" und meldet das der Luft
+local ender = false
+_G.pocket = {
+  equipBack = function()
+    if ender then return false, "Kein anderes Modem im Inventar" end
+    periphemu.remove("back")
+    periphemu.create("back", "modem", 33)
+    peripheral.call("back", "open", 6599)
+    peripheral.call("back", "transmit", 6599, 6599, { ender = true })
+    ender = true
+    return true
+  end,
+  unequipBack = function() return false, "nicht nachgebildet" end,
+}
+
+local function warte(s)
+  local t = os.startTimer(s)
+  repeat local e, a = os.pullEventRaw() until e == "timer" and a == t
+end
+
+local function warteBis(fn, s)
+  for _ = 1, (s or 10) * 4 do
+    if fn() then return true end
+    warte(0.25)
+  end
+  return fn() and true or false
+end
+
+local function taste(k) os.queueEvent("key", k, false) end
+local function zeichen(c) os.queueEvent("char", c) end
+local function tippe(text)
+  for c in text:gmatch(".") do zeichen(c) end
+  taste(keys.enter)
+end
+
+-- Steuerkanal zur Luft: Position, Endermodem, Mitschnitt pruefen
+local luftNr = 0
+local function luft(msg)
+  luftNr = luftNr + 1
+  msg.id = luftNr
+  peripheral.call("back", "transmit", 6599, 6599, msg)
+  local t = os.startTimer(3)
+  while true do
+    local e, a, b, _, d = os.pullEventRaw()
+    if e == "modem_message" and b == 6599 and type(d) == "table" and d.id == msg.id then return d end
+    if e == "timer" and a == t then return nil end
+  end
+end
+local function gehe(x) return luft({ pos = { x, 70, 0 } }) ~= nil end
+local function gesehen(text)
+  local r = luft({ frage = "gesehen", text = text })
+  return r and r.gesehen
+end
+
+local function netz() return _G.__mobilnetz and _G.__mobilnetz.zustand or {} end
+local function oberflaeche() return _G.__mobil or {} end
+local function sitzung() return _G.__ad_session end
+local function verbundenMit(name)
+  return function()
+    local z = netz()
+    return z.phase == "verbunden" and z.apName == name and z.ip ~= nil
+  end
+end
+local function hoerbar()
+  local n = {}
+  for _, z in ipairs(_G.__mobilnetz.liste()) do n[#n + 1] = z.name end
+  return table.concat(n, ",")
+end
+local function amStart() return oberflaeche().seite == "start" end
+
+-- Menuepunkt 2: Netzlaufwerk oeffnen, willkommen.txt lesen, zurueck
+local function dateiLesen()
+  local A = oberflaeche()
+  A.inhalt, A.pfad = nil, nil
+  zeichen("2")
+  if not warteBis(function() return A.pfad == "net" end, 20) then return nil, "kein /net" end
+  local nr
+  for i, n in ipairs(A.liste) do if n == "public" then nr = i end end
+  if not nr then return nil, "Freigabe public fehlt: " .. table.concat(A.liste or {}, ",") end
+  for _ = 2, nr do taste(keys.down) end
+  taste(keys.enter)
+  if not warteBis(function() return A.pfad == "net/public" end, 20) then return nil, "public nicht geoeffnet" end
+  nr = nil
+  for i, n in ipairs(A.liste) do if n == "willkommen.txt" then nr = i end end
+  if not nr then return nil, "willkommen.txt fehlt" end
+  for _ = 2, nr do taste(keys.down) end
+  taste(keys.enter)
+  warteBis(function() return A.inhalt ~= nil end, 20)
+  local inhalt = A.inhalt
+  taste(keys.backspace); warte(0.3)       -- Anzeige schliessen
+  taste(keys.backspace); warte(0.3)       -- /net/public -> /net
+  taste(keys.backspace)                   -- /net -> Startseite
+  warteBis(amStart, 10)
+  return inhalt
+end
+
+-- Menuepunkt 3: KI fragen (Gateway ohne API-Key: Fehler mit "API-Key")
+local function kiFragen()
+  local A = oberflaeche()
+  A.antwort, A.fehler = nil, nil
+  zeichen("3")
+  warte(0.5)
+  tippe("Hallo")
+  warteBis(function() return A.antwort ~= nil or A.fehler ~= nil end, 25)
+  local fehler = A.fehler
+  taste(keys.backspace)
+  warteBis(amStart, 10)
+  return fehler
+end
+
+local beendet = false
+
+parallel.waitForAny(function()
+  shell.run("/Apps/mobil.lua")
+  beendet = true
+  warte(3600)
+end, function()
+  T.lauf(function()
+    T.check("mobil startet", warteBis(function() return _G.__mobilnetz ~= nil and _G.__mobil ~= nil end, 10))
+
+    -- ===== Auswahl des Zugangspunkts (ohne Netz) =====
+    local w = _G.__mobilnetz.waehle
+    local aps = { [1] = { name = "A", zuletzt = 99, abstand = 10 },
+                  [2] = { name = "B", zuletzt = 99, abstand = 50 } }
+    T.check("Wahl: naechster Zugangspunkt", w(aps, nil, 100) == 1)
+    T.check("Wahl: deutlich naeher -> wechseln", w(aps, 2, 100) == 1)
+    aps[1].abstand = 40
+    T.check("Wahl: nur etwas naeher -> bleiben", w(aps, 2, 100) == 2)
+    T.check("Wahl: bevorzugter Name gewinnt", w(aps, 1, 100, "B") == 2)
+    aps[1].zuletzt = 90
+    T.check("Wahl: Bake ausgeblieben -> anderer", w(aps, 1, 100) == 2)
+    aps[2].zuletzt = 90
+    T.check("Wahl: keiner hoerbar -> nil", w(aps, 1, 100) == nil)
+    T.check("Wahl: Gleichstand -> kleinste ID, unbekannter Abstand hinten",
+      w({ [5] = { zuletzt = 99 }, [4] = { zuletzt = 99, abstand = 0 }, [3] = { zuletzt = 99, abstand = 0 } }, nil, 100) == 3)
+
+    -- ===== Zentrale: nur ein Zugangspunkt in Reichweite =====
+    T.check("Luft antwortet", warteBis(function() return gehe(0) end, 30))
+    T.check("Verbunden mit Zentrale", warteBis(verbundenMit("Zentrale"), 60), netz().meldung)
+    local z = netz()
+    T.check("Adresse per DHCP der Zentrale", tostring(z.ip):match("^10%.0%.0%.1[0-4]%d$") ~= nil, z.ip)
+    T.check("Nur Zentrale hoerbar", hoerbar() == "Zentrale", hoerbar())
+
+    local ip = require("ipstack")          -- gemeinsamer Stack von mobil
+    T.check("Gemeinsamer IP-Stack", ip.istDienst and _G.__ipstack == ip)
+    T.check("Domaene erreichbar (SRV _ldap)", warteBis(function()
+      return ip.aufloesen("_ldap._tcp.ad.local", "SRV") ~= nil end, 60))
+    warteBis(function() return ip.aufloesen("_smb._tcp.ad.local", "SRV") ~= nil end, 30)
+    warteBis(function() return ip.aufloesen("_ai._tcp.ad.local", "SRV") ~= nil end, 30)
+
+    -- ===== Anmelden ueber die Oberflaeche =====
+    local A = oberflaeche()
+    zeichen("1"); warte(0.5)
+    tippe("alice"); warte(0.5)
+    tippe("alicepw")
+    T.check("Anmelden am Pocket", warteBis(function() return sitzung() ~= nil end, 20)
+      and sitzung().user.uid == "alice", A.meldung)
+    warteBis(function() return A.meldung == "Angemeldet: alice" end, 5)
+    taste(keys.enter)
+    T.check("Zurueck auf der Startseite", warteBis(amStart, 10))
+    local token = sitzung() and sitzung().token
+
+    local inhalt, ferr = dateiLesen()
+    T.check("Netzlaufwerk lesen (Zentrale)", inhalt == "Hallo aus dem Netzlaufwerk", inhalt or ferr)
+    local kerr = kiFragen()
+    T.check("KI-Gateway erreichbar (Zentrale)", kerr ~= nil and kerr:find("API%-Key") ~= nil, kerr)
+
+    -- ===== Mithoeren in der Luft =====
+    T.check("Funk: Passwort nie im Klartext", gesehen("alicepw") == false)
+    -- SMB kodiert Dateiinhalte nur (Base64), verschluesselt sie nicht
+    local b64 = require("ent_krypto").b64Encode("Hallo aus dem Netzlaufwerk")
+    T.check("Funk ohne TLS: Dateiinhalt mitlesbar (Gegenprobe)", gesehen(b64) == true)
+    T.check("Funk ohne TLS: Token mitlesbar (TLS empfohlen)", token ~= nil and gesehen(token) == true)
+
+    -- ===== Ueberlappung: beide hoerbar, kein unnoetiger Wechsel =====
+    gehe(55)
+    T.check("Ueberlappung: beide hoerbar", warteBis(function() return hoerbar():find("Aussenposten") ~= nil end, 8),
+      hoerbar())
+    warte(9)
+    z = netz()
+    T.check("Ueberlappung: bleibt bei Zentrale", z.phase == "verbunden" and z.apName == "Zentrale" and z.wechsel == 0,
+      tostring(z.apName) .. "/" .. tostring(z.wechsel))
+
+    -- ===== Roaming zum Aussenposten =====
+    gehe(150)
+    T.check("Roaming: verbunden mit Aussenposten", warteBis(verbundenMit("Aussenposten"), 30), netz().meldung)
+    z = netz()
+    T.check("Roaming: neue Adresse am Aussenposten", tostring(z.ip):match("^10%.1%.0%.1[0-4]%d$") ~= nil, z.ip)
+    T.check("Roaming: ein Wechsel", z.wechsel == 1, z.wechsel)
+    T.check("Roaming: Anmeldung bleibt erhalten", sitzung() ~= nil and sitzung().token == token)
+    T.check("Roaming: Server ueber den Router erreichbar", ip.ping("10.0.0.10", 3) == "echo_antwort")
+    inhalt, ferr = dateiLesen()
+    T.check("Roaming: Netzlaufwerk lesen (Aussenposten)", inhalt == "Hallo aus dem Netzlaufwerk", inhalt or ferr)
+    kerr = kiFragen()
+    T.check("Roaming: KI-Gateway erreichbar (Aussenposten)", kerr ~= nil and kerr:find("API%-Key") ~= nil, kerr)
+
+    -- ===== Ausser Reichweite =====
+    gehe(400)
+    T.check("Kein Empfang erkannt", warteBis(function() return netz().phase == "kein_netz" end, 15), netz().phase)
+    T.check("Kein Empfang: Server nicht erreichbar", ip.ping("10.0.0.10", 2) == nil)
+
+    -- ===== Endermodem: ueberall Empfang =====
+    A.meldung = nil
+    zeichen("5")
+    T.check("Modem tauschen", warteBis(function() return A.meldung == "Modem getauscht" end, 5), A.meldung)
+    taste(keys.enter)
+    T.check("Endermodem: wieder verbunden", warteBis(function() return netz().phase == "verbunden" end, 30),
+      netz().meldung)
+    T.check("Endermodem: beide Zugangspunkte hoerbar", warteBis(function()
+      return hoerbar() == "Zentrale,Aussenposten" end, 6), hoerbar())
+    T.check("Endermodem: Server erreichbar", ip.ping("10.0.0.10", 3) == "echo_antwort")
+    T.check("Endermodem: Anmeldung bleibt erhalten", sitzung() ~= nil and sitzung().token == token)
+
+    -- ===== Zugangspunkt bevorzugen (Menuepunkt 4) =====
+    local vorher = netz().apName
+    local ziel = vorher == "Zentrale" and "Aussenposten" or "Zentrale"
+    A.liste = nil
+    zeichen("4")
+    warteBis(function() return A.seite == "zugangspunkte" and A.liste ~= nil end, 5)
+    local nr
+    for i, e in ipairs(A.liste or {}) do if e:find(ziel, 1, true) then nr = i end end
+    for _ = 2, nr or 1 do taste(keys.down) end
+    taste(keys.enter)
+    T.check("Bevorzugt: wechselt zu " .. ziel, warteBis(verbundenMit(ziel), 20), netz().apName)
+    local cfg = _G.__mobilnetz.ladeCfg()
+    T.check("Bevorzugt: in /etc/mobil.cfg gespeichert", cfg.bevorzugt == ziel, cfg.bevorzugt)
+    warteBis(amStart, 5)
+    zeichen("4")
+    warteBis(function() return A.seite == "zugangspunkte" end, 5)
+    zeichen("a")
+    warteBis(amStart, 5)
+    T.check("Automatisch: Vorgabe geloescht", _G.__mobilnetz.ladeCfg().bevorzugt == nil)
+
+    -- ===== Beenden =====
+    T.check("Passwort auch am Ende nie in der Luft", gesehen("alicepw") == false)
+    zeichen("0")
+    T.check("Beenden mit 0", warteBis(function() return beendet end, 5))
+    T.check("Beenden gibt den IP-Stack frei", _G.__ipstack == nil)
+  end)
+  warte(3600)
+end)

@@ -161,6 +161,7 @@ local auswahl = lade(AUSWAHL)
 
 local function geraet()
   if turtle then return "turtle" end
+  if pocket then return "pocket" end
   if term.isColor() then return "erweitert" end
   return "computer"
 end

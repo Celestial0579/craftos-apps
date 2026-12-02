@@ -54,6 +54,24 @@ SZENARIEN = {
         (2, "szenarien/server/smb.lua"),
         (3, "szenarien/desktop_client.lua"),
     ],
+    # Pocket-Computer mit Funkmodem: Zentrale (Server, Netz 0) und Aussenposten
+    # (Netz 2) hinter einem Router, je ein Funk-Zugangspunkt; Computer 0
+    # bildet die Funkreichweite nach (Netze 31-33). Computer 0 startet erst
+    # nach allen anderen - der DNS-Server muss frueher laufen, sonst fehlen
+    # die A-Records von DC und SMB (sie tragen sich nur beim Start ein).
+    "mobile": [
+        (0, "szenarien/mobile/luft.lua"),
+        (1, "szenarien/server/dns.lua"),
+        (2, "szenarien/server/dc.lua"),
+        (3, "szenarien/server/smb.lua"),
+        (4, "szenarien/server/ai.lua"),
+        (5, "szenarien/mobile/router.lua"),
+        (6, "szenarien/mobile/dhcp_a.lua"),
+        (7, "szenarien/mobile/dhcp_b.lua"),
+        (8, "szenarien/mobile/ap_a.lua"),
+        (9, "szenarien/mobile/ap_b.lua"),
+        (10, "szenarien/mobile/pocket.lua"),
+    ],
 }
 
 PACKAGE_PATH = ("?;?.lua;?/init.lua;/rom/modules/main/?;/rom/modules/main/?.lua;"

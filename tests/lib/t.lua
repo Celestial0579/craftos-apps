@@ -35,12 +35,15 @@ function T.lauf(fn)
   T.fertig()
 end
 
--- Statische Netzwerk-Konfiguration fuer diesen Computer schreiben
-function T.netz(ip, dns)
+-- Statische Netzwerk-Konfiguration fuer diesen Computer schreiben.
+-- Gateway wie im Netzplan: Router .1 im eigenen /24 (gibt es im Szenario
+-- keinen Router, bleibt es wirkungslos).
+function T.netz(ip, dns, gateway)
   if not fs.exists("/etc") then fs.makeDir("/etc") end
   local f = fs.open("/etc/netz.cfg", "w")
   f.write(textutils.serialize({
     schnittstellen = { { modem = "auto", ip = ip, maske = "255.255.255.0" } },
+    gateway = gateway or (ip:match("^(%d+%.%d+%.%d+)%.") .. ".1"),
     dns = dns or "10.0.0.53",
     routen = {},
   }))

@@ -9,6 +9,7 @@
 3. [Standort anbinden](HowTo-Standort-anbinden)
 4. [Dienste](HowTo-Dienste)
 5. [Enterprise](HowTo-Enterprise)
+6. [Mobil (Pocket)](HowTo-Mobil)
 
 **Hilfe**
 - [Fehlersuche](Fehlersuche)

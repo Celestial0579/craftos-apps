@@ -50,6 +50,7 @@ Fenster der Turtle bzw. des Computers ziehen.
 | `bodyguard.lua` | Melee Turtle | `bodyguard <besitzer> [abstand] [schutzradius]` |
 | `office.lua` | Computer | `office` |
 | `desktop.lua` | Erweiterter Computer | `desktop`, `desktop monitor` |
+| `mobil.lua` | Pocket-Computer (Funk-/Endermodem) | `mobil` – Funknetz mit Roaming, Anmeldung, Dateien, KI |
 
 `desktop.lua` ist eine Fensteroberfläche mit Maus: Fenster verschieben,
 Größe ändern, minimieren/maximieren, Taskleiste mit Uhr, Startmenü (Klick
@@ -86,6 +87,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `browser.lua` | Webbrowser | `browser [adresse]` |
 | `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
 | `mail.lua` | Mailprogramm | `mail` |
+| `zugangspunkt.lua` | Funk-Zugangspunkt für Pocket-Computer (Kabel- + Funk-/Endermodem) | `zugangspunkt [name]` |
 | `netzassistent.lua` | Rolle wählen (Benutzer, DNS, DHCP, Web, Mail, Router), Konfiguration + Autostart schreiben, Verbindung testen | `netzassistent` |
 
 Am einfachsten richtet man jeden Computer mit `netzassistent` ein: er
