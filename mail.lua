@@ -45,8 +45,30 @@ end
 local konto = lade(KONTO, nil)
 
 -- ================= Protokolle =================
+-- Mailserver: steht als Server eine Domain mit MX-Eintrag im Konto (z. B.
+-- "post.mc"), dann die Rechner aus dem MX (wie mailserver.lua). Sonst der
+-- Name bzw. die IP selbst. So klappt es auch, wenn die Domain per A-Record
+-- auf einen Webserver zeigt.
+local function serverListe()
+  local liste = {}
+  if not ip.ipZahl(konto.server) then
+    local mx = ip.aufloesen(konto.server, "MX")
+    if type(mx) == "table" then
+      for _, e in ipairs(mx) do
+        if type(e) == "table" and (e.ip or e.host) then liste[#liste + 1] = e.ip or e.host end
+      end
+    end
+  end
+  if #liste == 0 then liste[1] = konto.server end
+  return liste
+end
+
 local function verbinde(port)
-  local s, fehler = ip.tcpVerbinde(konto.server, port, 8)
+  local s, fehler
+  for _, ziel in ipairs(serverListe()) do
+    s, fehler = ip.tcpVerbinde(ziel, port, 8)
+    if s then break end
+  end
   if not s then return nil, fehler end
   local gruss = s:zeile(10)
   if not gruss then s:schliessen(); return nil, "Server antwortet nicht." end
