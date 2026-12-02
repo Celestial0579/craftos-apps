@@ -18,12 +18,20 @@
 -- Schutz (Port-Sicherheit):
 --   - Ein Pocket-Computer wird nur durch seine Anmeldung bekannt, Frames
 --     nicht angemeldeter Computer verwirft der Zugangspunkt.
---   - Computer-IDs, die am Kabel senden, nimmt er nie per Funk an. Sonst
---     koennte sich jemand als Server ausgeben und dessen Frames mitlesen.
---     Taucht eine angemeldete ID spaeter am Kabel auf, fliegt sie raus.
---   - Optional ein Schluessel: dann meldet sich nur an, wer ihn kennt. Der
---     Schluessel geht nie ueber Funk (Beweis per HMAC mit einer Zufallszahl
---     aus der Bake). Mithoeren kann man trotzdem - dafuer TLS.
+--   - Computer-IDs, die er am Kabel hat senden sehen, nimmt er nie per Funk
+--     an (sonst koennte sich jemand als Server ausgeben und dessen Frames
+--     mitlesen). Taucht eine angemeldete ID spaeter am Kabel auf, fliegt sie
+--     raus. Luecke: eine ID, die seit seinem Start noch nie am Kabel
+--     gesendet hat, kennt er nicht. Alle Zugangspunkte an einem Kabel
+--     gemeinsam aktualisieren (aeltere markieren Funk-Frames nicht mit
+--     "ueber" und sehen fuer diesen hier wie Geraete am Kabel aus).
+--   - Optional ein Schluessel: dann meldet sich nur neu an, wer ihn kennt.
+--     Frames schon angemeldeter Pocket-Computer prueft er nicht, und gegen
+--     Stoerungen (gefaelschte Absagen, falsche Zugangspunkte) hilft er
+--     nicht. Der Schluessel geht nie ueber Funk (Beweis per HMAC mit einer
+--     Zufallszahl aus der Bake), eine mitgehoerte Anmeldung laesst sich aber
+--     offline durchprobieren: mindestens 16 zufaellige Zeichen, kein Wort.
+--     Mithoeren kann man trotzdem - dafuer TLS.
 --   - TLS ist fuer Pocket-Computer Pflicht: weitergereicht werden nur ARP,
 --     ping, DNS, DHCP und TLS-Verbindungen (tlsfilter.lua, derselbe Filter
 --     wie auf dem Pocket-Computer). Klartext - vom Pocket ins Haus-Netz oder
@@ -39,8 +47,10 @@
 --   name  = "Basis 1 Halle"   Anzeigename auf dem Pocket-Computer
 --   kabel = "bottom"          Seite des Kabelmodems  (fehlt: automatisch)
 --   funk  = "top"             Seite des Funk-/Endermodems (fehlt: automatisch)
---   schluessel = "..."        optional; derselbe Schluessel in /etc/mobil.cfg
---                             auf den Pocket-Computern (fehlt: offen)
+--   schluessel = "..."        optional, Text in Anfuehrungszeichen; derselbe
+--                             in /etc/mobil.cfg auf den Pocket-Computern
+--                             (fehlt: offen; kein Text, etwa eine Zahl:
+--                             startet nicht)
 -- Autostart: in startup.lua  shell.run("zugangspunkt")
 
 if not package.path:find("/Apps/?.lua", 1, true) then
@@ -76,8 +86,17 @@ if args[1] then cfg.name = table.concat(args, " ") end
 cfg.name = cfg.name or ("Zugangspunkt " .. ID)
 if not fs.exists(CFG) or args[1] then speichereCfg(cfg) end
 
--- Schluessel: ohne Krypto-Bibliothek lehnt der Zugangspunkt alle ab
-local schluessel = type(cfg.schluessel) == "string" and cfg.schluessel ~= "" and cfg.schluessel or nil
+-- Schluessel: fehlt er, ist der Zugangspunkt offen. Steht etwas anderes als
+-- ein Text da (etwa schluessel = 1234 ohne Anfuehrungszeichen), startet er
+-- nicht - sonst liefe er unbemerkt offen.
+if cfg.schluessel ~= nil and (type(cfg.schluessel) ~= "string" or cfg.schluessel == "") then
+  printError("schluessel in " .. CFG .. " muss ein Text in Anfuehrungszeichen sein (nicht leer),")
+  printError('z. B. schluessel = "..." - der Zugangspunkt startet so nicht.')
+  return
+end
+local schluessel = cfg.schluessel
+
+-- Ohne Krypto-Bibliothek lehnt der Zugangspunkt mit Schluessel alle ab
 local krypto
 if schluessel then
   local ok, k = pcall(require, "ent_krypto")

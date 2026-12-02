@@ -52,6 +52,12 @@ Frames, dazu „Nur TLS – Klartext verworfen“ (siehe [Sicherheit](#sicherhei
 Die Seiten der Modems findet er selbst; wer will, trägt sie in
 `/etc/zugangspunkt.cfg` ein (`kabel = "bottom"`, `funk = "top"`).
 
+**Mehrere Zugangspunkte an einem Kabel** immer gemeinsam aktualisieren und
+neu starten: Ein Zugangspunkt mit älterer Version lässt seine
+Pocket-Computer für einen neuen wie Geräte am Kabel aussehen. Der neue lehnt
+sie dann ab („ID am Kabel belegt“) – bis er selbst neu gestartet wird, auch
+wenn der alte inzwischen aktualisiert ist.
+
 ## Pocket-Computer einrichten
 
 1. Funk- oder Endermodem auf den Pocket-Computer setzen (im Crafting-Feld
@@ -129,10 +135,34 @@ eine in der Luft gefälschte Unterschrift werden abgelehnt, mit TLS sind
 Passwort, Token und Dateiinhalt nicht mitzulesen, Klartext kommt weder vom
 Pocket-Computer noch durch den Zugangspunkt.
 
+### Port-Sicherheit und Schlüssel am Zugangspunkt
+
 - Der Zugangspunkt reicht nur Frames angemeldeter Pocket-Computer weiter und
-  nimmt keine Computer-ID an, die schon am Kabel sendet – so kann sich niemand
-  per Funk als Server ausgeben und dessen Verkehr abgreifen.
-- **Schlüssel (optional):** `schluessel = "…"` in `/etc/zugangspunkt.cfg` und derselbe in `/etc/mobil.cfg` (oder je Zugangspunkt `schluessel = { ["Halle"] = "…" }`, danach `mobil` neu starten) – dann kommt nur rein, wer ihn kennt; mithören kann man trotzdem, lesbar ist dank TLS aber nichts.
+  nimmt keine Computer-ID an, die er schon am Kabel hat senden sehen; taucht
+  eine angemeldete ID später am Kabel auf, fliegt sie raus. Das erschwert es,
+  sich per Funk als Server auszugeben und dessen Verkehr abzugreifen.
+  **Lücke:** Ein Server, der seit dem Start des Zugangspunkts noch nichts
+  gesendet hat, ist ihm unbekannt – bis zu seinem ersten Frame am Kabel kann
+  jemand dessen ID per Funk belegen.
+- **Schlüssel (optional):** `schluessel = "…"` in `/etc/zugangspunkt.cfg` und
+  derselbe in `/etc/mobil.cfg` (oder je Zugangspunkt
+  `schluessel = { ["Halle"] = "…" }`, danach `mobil` neu starten).
+  - Der Schlüssel steht **in Anführungszeichen**. Steht dort etwas anderes,
+    etwa eine Zahl (`schluessel = 1234`), startet der Zugangspunkt nicht und
+    sagt, warum.
+  - Nimm **mindestens 16 zufällige Zeichen**, kein Wort und keine kurze Zahl:
+    Wer eine einzige Anmeldung mithört, kann den Schlüssel danach auf seinem
+    eigenen Rechner beliebig oft durchprobieren.
+  - Der Schlüssel entscheidet nur, wer sich **neu anmelden** darf.
+    Nachrichten eines schon angemeldeten Pocket-Computers prüft der
+    Zugangspunkt nicht: Wer mithört, kann unter dessen Computer-ID ins
+    Haus-Netz senden. Den Inhalt schützt allein TLS.
+  - Gegen Störungen hilft er nicht: Ein Fremder in Funkreichweite kann einen
+    Pocket-Computer ohne den Schlüssel mit einer einzigen Nachricht
+    30 Sekunden lang vom Zugangspunkt trennen, mit einer Nachricht alle
+    30 Sekunden auf Dauer. Auch ein falscher Zugangspunkt mit dem Namen des
+    echten ist möglich, weil Baken und Antworten nicht unterschrieben sind.
+  - Mithören kann man trotzdem – lesbar ist dank TLS aber nichts.
 
 ## Fehlersuche
 
@@ -142,6 +172,8 @@ Pocket-Computer noch durch den Zugangspunkt.
 | kein Empfang | kein Zugangspunkt in Reichweite (läuft `zugangspunkt`? Funkmodem am Zugangspunkt?) |
 | keine Adresse | Zugangspunkt hörbar, aber kein DHCP-Server in seinem Haus-Netz (Kabelmodem am richtigen Kabel?) |
 | Schluessel fehlt / abgelehnt | Zugangspunkt mit Schlüssel: in `/etc/mobil.cfg` fehlt er oder ist falsch (Grund steht unten auf der Startseite) |
+| Abgelehnt: „ID am Kabel belegt“ | ein Zugangspunkt älterer Version am selben Kabel – alle Zugangspunkte dieses Kabels aktualisieren und neu starten; kommt es danach wieder, stört jemand in Funkreichweite ([Schlüssel](#port-sicherheit-und-schlüssel-am-zugangspunkt)) |
+| Zugangspunkt startet nicht: „schluessel … muss ein Text in Anfuehrungszeichen sein“ | in `/etc/zugangspunkt.cfg` steht der Schlüssel ohne Anführungszeichen (z. B. `schluessel = 1234`) – als Text eintragen: `schluessel = "…"` |
 | TLS fehlt: tls_ca.pub | CA-Schlüssel fehlt – eintragen wie unter [Pocket-Computer einrichten](#pocket-computer-einrichten) |
 | tls_ca.pub ungueltig | die Datei enthält nicht genau die 64 Zeichen des Schlüssels (vertippt, Zeichen fehlt) |
 | Anmelden: „TLS: Zertifikat nicht von der CA“ | Schlüssel stammt von einer anderen CA oder ist vertippt – oder jemand in Funkreichweite fälscht Antworten |

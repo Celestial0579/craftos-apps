@@ -279,6 +279,32 @@ end, function()
     tf.MAX = max
     T.check("Filter: merkt sich hoechstens MAX Verbindungen", g.anzahl == 3, g.anzahl)
 
+    -- ===== Zugangspunkt: Schluessel ohne Anfuehrungszeichen (ohne Netz) =====
+    -- schluessel = 1234 darf den Zugangspunkt nicht unbemerkt offen laufen
+    -- lassen: er muss sofort mit Fehlermeldung aufhoeren. Laeuft er nach 1 s
+    -- noch, war er offen. Ausgabe in ein unsichtbares Fenster, damit die
+    -- Startseite von mobil heil bleibt.
+    local function apStart(cfg)
+      T.datei("/etc/zugangspunkt.cfg", cfg)
+      local alt = term.current()
+      local bw, bh = alt.getSize()
+      local fenster = window.create(alt, 1, 1, bw, bh, false)
+      local fertig = false
+      term.redirect(fenster)
+      parallel.waitForAny(function()
+        shell.run("/Apps/zugangspunkt.lua")
+        fertig = true
+      end, function() sleep(1) end)
+      term.redirect(alt)
+      fs.delete("/etc/zugangspunkt.cfg")
+      local zeilen = {}
+      for y = 1, bh do zeilen[#zeilen + 1] = (fenster.getLine(y)):gsub("%s+$", "") end
+      return fertig, table.concat(zeilen, " ")
+    end
+    local apFertig, apText = apStart({ name = "Probe", schluessel = 1234 })
+    T.check("Zugangspunkt: Zahl als Schluessel -> startet nicht, sagt warum",
+      apFertig and apText:find("Anfuehrungszeichen", 1, true) ~= nil, apText)
+
     -- ===== Zentrale: nur ein Zugangspunkt in Reichweite =====
     T.check("Luft antwortet", warteBis(function() return gehe(0) end, 30))
     T.check("Verbunden mit Zentrale", warteBis(verbundenMit("Zentrale"), 60), netz().meldung)
