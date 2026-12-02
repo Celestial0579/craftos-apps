@@ -67,12 +67,14 @@ function A.isAdmin()
 end
 
 -- Neue Sitzung aus der Antwort von auth_verify. "seit" = Beginn der
--- aktuellen Laufzeit (fuer die Erneuerung bei 80 %).
+-- aktuellen Laufzeit (fuer die Erneuerung bei 80 %), "sitzungBis" = Ende
+-- der Sitzung trotz Erneuerung (Hoechstdauer am DC, nil = unbegrenzt).
 local function neueSitzung(resp, authMode, extra)
   local s = {
     token = resp.token,
     expiresAt = resp.expiresAt,
     renewSecret = resp.renewSecret,
+    sitzungBis = resp.sitzungBis,
     seit = os.epoch("utc"),
     user = resp.user,
     gpo = resp.gpo or {},
@@ -216,10 +218,12 @@ function A.logout()
 end
 
 -- ================= Token-Erneuerung =================
--- Faellig bei 80 % der Laufzeit (nur Sitzungen mit Erneuerungs-Geheimnis)
+-- Faellig bei 80 % der Laufzeit (nur Sitzungen mit Erneuerungs-Geheimnis,
+-- das der DC nur ueber TLS ausgibt, und nur bis zur Hoechstdauer)
 function A.erneuerungFaellig(s)
   s = s or A.getSession()
   if not s or not s.renewSecret or not s.expiresAt then return false end
+  if s.sitzungBis and s.expiresAt >= s.sitzungBis then return false end
   local seit = s.seit or os.epoch("utc")
   return os.epoch("utc") >= seit + (s.expiresAt - seit) * 0.8
 end
@@ -245,6 +249,7 @@ function A.erneuern()
   -- Inzwischen abgemeldet oder anderer Benutzer: nichts uebernehmen
   if _G.__ad_session ~= s then return false, "Sitzung hat gewechselt" end
   s.expiresAt = resp.expiresAt
+  s.sitzungBis = resp.sitzungBis or s.sitzungBis
   s.seit = os.epoch("utc")
   s.user = resp.user or s.user
   s.gpo = resp.gpo or s.gpo
@@ -254,8 +259,9 @@ end
 
 -- Hintergrunddienst (z. B. im Desktop): erneuert die Sitzung bei 80 % der
 -- Laufzeit. Ist der DC nicht erreichbar, wird bis zum Ablauf mehrmals neu
--- versucht. Lehnt der DC ab (Konto deaktiviert, Token widerrufen, Karte
--- gesperrt), bleibt es dabei: Die Sitzung laeuft dann normal ab.
+-- versucht. Lehnt der DC ab (Konto deaktiviert, Token widerrufen, Passwort
+-- geaendert, Karte gesperrt, Hoechstdauer erreicht), bleibt es dabei: Die
+-- Sitzung laeuft dann normal ab.
 function A.daemon()
   while true do
     local s = A.getSession()

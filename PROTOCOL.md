@@ -127,9 +127,10 @@ Persistiert auf dem DC:
    Anfrage (Smartcard):
    `{ id, op = "auth_verify", computerId = 5, mode = "smartcard", challenge = "...", pub = "<64hex>", signature = "<128hex>", pinProof = "<64hex>" }`
    Antwort:
-   `{ id, ok = true, token = "<64hex>", expiresAt = <epoch_ms>, renewSecret = "<64hex>", user = { uid, displayName, groups }, gpo = { ... } }`
+   `{ id, ok = true, token = "<64hex>", expiresAt = <epoch_ms>, renewSecret = "<64hex>", sitzungBis = <epoch_ms>, user = { uid, displayName, groups }, gpo = { ... } }`
    Fehlercodes: `ERR_AUTH` (falsch), `ERR_LOCKED` (Bremse/Sperre aktiv).
-   `renewSecret` bekommt nur der anmeldende Rechner (für die Token-Erneuerung, siehe B). Es wird nie an Dienste weitergegeben; `token_introspect` liefert es nicht.
+   `renewSecret` bekommt nur der anmeldende Rechner (für die Token-Erneuerung, siehe B). Es wird nie an Dienste weitergegeben; `token_introspect` liefert es nicht. Der DC gibt es **nur über TLS** aus (oder ohne TLS, wenn `erneuerungOhneTls = true` in `/etc/ad_dc.cfg` steht); ohne `renewSecret` lässt sich das Token nicht verlängern und endet nach `tokenTtl`.
+   `sitzungBis` = Ende der Sitzung trotz Erneuerung (Anmeldung + `maxSitzungStunden`, fehlt bei unbegrenzter Dauer); `expiresAt` liegt nie danach.
 4. **Schutz gegen Raten:**
    - Passwort: nach `maxPasswordFails` (Standard 5) Fehlversuchen wird das Konto 30 s gebremst, danach jeweils doppelt so lange (max. 15 min).
    - Smartcard: nach `maxSmartcardFails` (Standard 5) falschen PINs wird die Karte gesperrt, bis ein Admin sie entsperrt.
@@ -147,13 +148,15 @@ Persistiert auf dem DC:
      *(Nur für ein gültiges, nicht abgelaufenes Token eines aktiven Kontos. Die Challenge gilt 30 s, einmal, nur für dieses Token und nur für die Erneuerung.)*
   2. **`token_renew`**: `{ id, op = "token_renew", token, computerId, challenge, proof }`
      mit `proof = hmacSha256(renewSecret, "ad-renew:v1:" .. challenge)`
-     → `{ id, ok = true, expiresAt = <epoch_ms>, user = {...}, gpo = {...} }` (Gruppen und GPO frisch vom DC)
+     → `{ id, ok = true, expiresAt = <epoch_ms>, sitzungBis = <epoch_ms>, user = {...}, gpo = {...} }` (Gruppen und GPO frisch vom DC)
   - Der DC prüft: Challenge (Zweck, Token, Alter, Einmalverwendung), Token noch gültig, Konto vorhanden und aktiv, Anfrage von derselben IP und `computerId` wie bei der Anmeldung, `proof` passt.
   - Smartcard-Sitzungen: Die Karte muss noch zum Konto gehören und freigegeben sein, sonst `ERR_LOCKED` (gesperrte oder widerrufene Karte verlängert nichts).
-  - Fehler: `ERR_AUTH` (Token/Challenge/Nachweis/Rechner), `ERR_LOCKED` (Karte). Ein Dienst, der nur das Token sieht, kann es nicht verlängern; ein mitgeschnittener `token_renew` lässt sich nicht wiederholen.
+  - **Höchstdauer:** Verlängert wird höchstens bis Anmeldung + `maxSitzungStunden` (`/etc/ad_dc.cfg`, Standard 12, `0` = unbegrenzt). Ist das erreicht, antwortet der DC mit `ERR_AUTH` („Höchstdauer der Sitzung erreicht“); die Sitzung endet und der Desktop sperrt. Damit hält auch jemand, der Token und `renewSecret` erbeutet hat (Programm am selben Rechner, Mithörer ohne TLS), eine Sitzung nicht unbegrenzt offen. Mit `maxSitzungStunden = 0` entfällt diese Grenze: Dann enden Sitzungen nur durch Abmelden, Ablauf ohne Erneuerung, Deaktivieren, Löschen oder neues Passwort.
+  - Fehler: `ERR_AUTH` (Token/Challenge/Nachweis/Rechner/Höchstdauer), `ERR_LOCKED` (Karte). Ein Dienst, der nur das Token sieht, kann es nicht verlängern; ein mitgeschnittener `token_renew` lässt sich nicht wiederholen.
+  - **Ohne TLS** gibt der DC kein `renewSecret` aus (siehe A), außer mit `erneuerungOhneTls = true`. Dann ist es abhörbar: Ein Mithörer kann die Sitzung bis zur Höchstdauer verlängern (die IP-Bindung schützt im Modem-Netz kaum, Absender sind fälschbar).
   - Die Bremse gegen Passwort-Raten verhindert die Erneuerung nicht (sonst könnte ein Angreifer mit falschen Passwörtern fremde Sitzungen beenden).
-  - Wird ein Konto deaktiviert (`ldap_upsert_user` mit `disabled = true`) oder gelöscht, verwirft der DC sofort alle Tokens des Kontos.
-  - Client (`ad_client`): `erneuerungFaellig()` ab 80 % der Laufzeit, `erneuern()`, `daemon()` (Hintergrunddienst; bei nicht erreichbarem DC neue Versuche bis zum Ablauf, bei Ablehnung keine weiteren Versuche – die Sitzung läuft dann normal ab).
+  - Wird ein Konto deaktiviert (`ldap_upsert_user` mit `disabled = true`) oder gelöscht, verwirft der DC sofort alle Tokens des Kontos. Ein neues Passwort bzw. ein neuer Dienstschlüssel (`ldap_upsert_user` mit anderem `passHash`, z. B. `ad_admin add` oder `ad_admin service`) verwirft ebenfalls alle Tokens des Kontos – bis auf das Token, mit dem ein Admin gerade sein eigenes Passwort ändert.
+  - Client (`ad_client`): `erneuerungFaellig()` ab 80 % der Laufzeit (nicht mehr, wenn `expiresAt` schon `sitzungBis` erreicht hat), `erneuern()`, `daemon()` (Hintergrunddienst; bei nicht erreichbarem DC neue Versuche bis zum Ablauf, bei Ablehnung keine weiteren Versuche – die Sitzung läuft dann normal ab).
 
 #### C. Verzeichnis- & GPO-Operationen (Admin-Token erforderlich für Schreibzugriffe)
 - **`ldap_search`**: `{ id, op = "ldap_search", token, baseDn, filter }` → `{ id, ok = true, entries = {...} }`
@@ -251,7 +254,7 @@ Weitere Admin-Operationen: `user_set_smartcard { uid, unlockOnly = true }` (ents
 ### 5.4 Desktop-Integration (`desktop.lua`)
 - Wenn `ad_client` installiert/konfiguriert ist (`/etc/ad.cfg` existiert):
   - **Login-Screen:** Blockiert den Desktop vor dem Start der User-Apps und lässt sich nicht mit Strg+T beenden. Benutzer + Passwort oder – wenn ein NFC Reader angeschlossen ist – Karte durchziehen und PIN eingeben.
-  - **Token-Erneuerung:** Der Desktop startet `ad_client.daemon` als Hintergrunddienst. Er verlängert das Token bei 80 % seiner Laufzeit (`token_renew`, siehe 3.2 B). Klappt das nicht (DC nicht erreichbar, Konto deaktiviert, Karte gesperrt), sperrt der Desktop wie bisher, sobald das Token abläuft. Gruppen und GPO aus der Erneuerung gelten sofort (Symbole und Startmenü werden neu gezeichnet).
+  - **Token-Erneuerung:** Der Desktop startet `ad_client.daemon` als Hintergrunddienst. Er verlängert das Token bei 80 % seiner Laufzeit (`token_renew`, siehe 3.2 B). Klappt das nicht (DC nicht erreichbar, Konto deaktiviert, Passwort geändert, Karte gesperrt, Höchstdauer erreicht, DC ohne TLS), sperrt der Desktop wie bisher, sobald das Token abläuft. Gruppen und GPO aus der Erneuerung gelten sofort (Symbole und Startmenü werden neu gezeichnet).
   - **Auto-Lock:** „Sperren / Abmelden“ im Startmenü, die eigene Karte erneut durchziehen, den Leser abbauen oder ein abgelaufenes Token sperren sofort:
     1. Bildschirm abdecken („Desktop wird gesperrt …“),
     2. offene Profiländerungen hochladen und `smb_client.releaseAllLocks()` – zusammen höchstens 5 s (`smb_client.mitZeitlimit`), auch wenn der Fileserver nicht antwortet oder ein Fenster gerade auf `/net` wartet,

@@ -23,6 +23,10 @@ local cfg = proto.ladeCfg(CFG_PATH, {
   host = "dc.ad.local",
   port = tonumber(args[1]) or 389,
   tokenTtl = 3600,
+  -- Hoechstdauer einer Sitzung trotz Erneuerung (Stunden, 0 = unbegrenzt)
+  maxSitzungStunden = 12,
+  -- Erneuerungs-Geheimnis auch ohne TLS ausgeben (abhoerbar, siehe PROTOCOL.md)
+  erneuerungOhneTls = false,
   iter = 200,
   serviceSecret = "",
   maxSmartcardFails = 5,
@@ -186,6 +190,22 @@ local function istAdmin(user)
   return user and istInGruppe(user, "Domain Admins")
 end
 
+-- Ende der Sitzung (epoch-ms) fuer eine Anmeldung zum Zeitpunkt loginAt;
+-- nil = unbegrenzt
+local function sitzungsGrenze(loginAt)
+  local h = tonumber(cfg.maxSitzungStunden) or 0
+  if h <= 0 or not loginAt then return nil end
+  return loginAt + math.floor(h * 3600000)
+end
+
+-- Alle Tokens eines Kontos verwerfen (ausser `ausser`, z. B. dem Token,
+-- mit dem ein Benutzer gerade sein eigenes Passwort aendert)
+local function verwirfTokens(uid, ausser)
+  for k, tok in pairs(tokens) do
+    if tok.uid == uid and k ~= ausser then tokens[k] = nil end
+  end
+end
+
 local function validiereToken(tokenStr)
   if type(tokenStr) ~= "string" or tokenStr == "" then return nil end
   local t = tokens[tokenStr]
@@ -243,7 +263,8 @@ local function sichererUser(u)
 end
 
 -- ================= Request-Handler =================
-local function verarbeite(req, clientIp)
+-- verschluesselt = Anfrage kam ueber TLS
+local function verarbeite(req, clientIp, verschluesselt)
   local id = req.id
   local op = req.op
   if type(op) ~= "string" then
@@ -353,16 +374,23 @@ local function verarbeite(req, clientIp)
       speichereDb()
     end
 
-    local tokStr = krypto.randomHex(24) .. "." .. krypto.hmacSha256(db.dcSecret, uid .. ":" .. tostring(nowMs())):sub(1, 16)
-    local expiresAt = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    local jetzt = nowMs()
+    local tokStr = krypto.randomHex(24) .. "." .. krypto.hmacSha256(db.dcSecret, uid .. ":" .. tostring(jetzt)):sub(1, 16)
+    local grenze = sitzungsGrenze(jetzt)
+    local expiresAt = jetzt + (cfg.tokenTtl or 3600) * 1000
+    if grenze and expiresAt > grenze then expiresAt = grenze end
     -- Erneuerungs-Geheimnis: nur der anmeldende Rechner bekommt es. Dienste
     -- (SMB, AI) sehen nur das Token und koennen es deshalb nicht verlaengern.
-    local renewSecret = krypto.randomHex(32)
+    -- Ohne TLS nur, wenn der Admin es erlaubt: Ein Mithoerer koennte die
+    -- Sitzung sonst bis zur Hoechstdauer selbst verlaengern.
+    local renewSecret
+    if verschluesselt or cfg.erneuerungOhneTls == true then renewSecret = krypto.randomHex(32) end
     tokens[tokStr] = {
       uid = uid,
       groups = u.groups,
       computerId = req.computerId,
       expiresAt = expiresAt,
+      loginAt = jetzt,
       ip = clientIp,
       authMode = mode,
       cardPub = (mode == "smartcard") and u.smartcard.pub or nil,
@@ -372,6 +400,7 @@ local function verarbeite(req, clientIp)
       token = tokStr,
       expiresAt = expiresAt,
       renewSecret = renewSecret,
+      sitzungBis = grenze,
       user = sichererUser(u),
       gpo = effektiveGpo(u, req.computerId),
     })
@@ -434,10 +463,18 @@ local function verarbeite(req, clientIp)
         return proto.errResp(id, "ERR_LOCKED", "Smartcard gesperrt oder widerrufen")
       end
     end
-    t.expiresAt = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    -- Hoechstdauer: hoechstens bis loginAt + maxSitzungStunden verlaengern
+    local grenze = sitzungsGrenze(t.loginAt)
+    if grenze and t.expiresAt >= grenze then
+      return proto.errResp(id, "ERR_AUTH", "Hoechstdauer der Sitzung erreicht - bitte neu anmelden")
+    end
+    local neu = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    if grenze and neu > grenze then neu = grenze end
+    t.expiresAt = neu
     t.groups = u.groups
     return proto.okResp(id, {
       expiresAt = t.expiresAt,
+      sitzungBis = grenze,
       user = sichererUser(u),
       gpo = effektiveGpo(u, t.computerId),
     })
@@ -511,11 +548,13 @@ local function verarbeite(req, clientIp)
       db.groups[gName].members[#db.groups[gName].members + 1] = uid
     end
     -- Deaktiviertes Konto: laufende Sitzungen enden (keine Erneuerung, auch
-    -- nicht, wenn das Konto spaeter wieder aktiviert wird)
+    -- nicht, wenn das Konto spaeter wieder aktiviert wird). Neues Passwort
+    -- bzw. neuer Dienstschluessel: ebenso, nur die Sitzung, mit der ein
+    -- Benutzer sein eigenes Passwort aendert, bleibt.
     if db.users[uid].disabled then
-      for k, tok in pairs(tokens) do
-        if tok.uid == uid then tokens[k] = nil end
-      end
+      verwirfTokens(uid)
+    elseif alt and (alt.passHash ~= passHash or alt.salt ~= salt) then
+      verwirfTokens(uid, req.token)
     end
     speichereDb()
     return proto.okResp(id, { user = sichererUser(db.users[uid]) })
@@ -534,9 +573,7 @@ local function verarbeite(req, clientIp)
       end
       grp.members = neu
     end
-    for k, tok in pairs(tokens) do
-      if tok.uid == uid then tokens[k] = nil end
-    end
+    verwirfTokens(uid)
     speichereDb()
     return proto.okResp(id)
 
@@ -634,10 +671,12 @@ end
 -- ================= Server-Start =================
 local function bediene(sock)
   local clientIp = sock:partner()
+  -- TLS-Sockets melden sich mit verschluesselt(); rohe TCP-Sockets nicht
+  local verschluesselt = type(sock.verschluesselt) == "function" and sock:verschluesselt() == true
   while sock:offen() do
     local req, err = proto.recvMsg(sock, 30)
     if not req then break end
-    local ok, resp = pcall(verarbeite, req, clientIp)
+    local ok, resp = pcall(verarbeite, req, clientIp, verschluesselt)
     if not ok then
       resp = proto.errResp(req.id, "ERR_INTERNAL", tostring(resp))
     end
@@ -670,6 +709,9 @@ ip.starte(function()
 
   local lauscher = proto.lausche(ip, cfg.port)
   print(lauscher.tls and "TLS aktiv (verschluesselt)." or "WARNUNG: ohne TLS - Verkehr ist abhoerbar (tls_ca ausstellen).")
+  if not lauscher.tls and cfg.erneuerungOhneTls ~= true then
+    print("Ohne TLS keine Token-Erneuerung: Sitzungen enden nach tokenTtl.")
+  end
   print("Bereit (Strg+T beendet).")
   while true do
     local s = lauscher:annehmen()

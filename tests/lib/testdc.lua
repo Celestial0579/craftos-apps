@@ -1,14 +1,16 @@
--- tests/lib/testdc.lua - Domain Controller 10.0.0.10 mit vorbereiteter
--- Test-Datenbank (fuer die Rollen server/dc.lua und server/dc_kurz.lua).
+-- tests/lib/testdc.lua - Domain Controller mit vorbereiteter Test-Datenbank
+-- (fuer die Rollen server/dc.lua, server/dc_kurz.lua und sitzung/*).
 -- Nur Testpasswoerter - keine echten Geheimnisse.
---   require("testdc").starte(tokenTtl)
+--   require("testdc").starte(tokenTtl, { ip = "10.0.0.10", cfg = { ... } })
+-- cfg ergaenzt bzw. ueberschreibt /etc/ad_dc.cfg.
 local T = require("t")
 
 local M = {}
 
-function M.starte(tokenTtl)
+function M.starte(tokenTtl, opt)
+  opt = opt or {}
   periphemu.create("top", "modem")
-  T.netz("10.0.0.10")
+  T.netz(opt.ip or "10.0.0.10")
   require("mock_cp").accelerator()
   local k = require("ent_krypto")
 
@@ -45,11 +47,15 @@ function M.starte(tokenTtl)
       },
     } },
   })
-  T.datei("/etc/ad_dc.cfg", {
+  local dcCfg = {
     domain = "ad.local", host = "dc.ad.local", port = 389, tokenTtl = tokenTtl or 3600,
     iter = 200, serviceSecret = "test-secret", maxSmartcardFails = 3,
     maxPasswordFails = 3, pinIter = 50,
-  })
+    -- Die Testnetze laufen ohne TLS; die Erneuerung soll trotzdem gehen
+    erneuerungOhneTls = true,
+  }
+  for kk, v in pairs(opt.cfg or {}) do dcCfg[kk] = v end
+  T.datei("/etc/ad_dc.cfg", dcCfg)
   shell.run("/Apps/ad_dc.lua")
 end
 

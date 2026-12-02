@@ -307,7 +307,7 @@ Mod muss einmal im Spiel geprüft werden.
 
 ```
 python tests/run.py --craftos "C:\Pfad\zu\CraftOS-PC_console.exe"
-python tests/run.py enterprise          # einzelnes Szenario (syntax, enterprise, desktop)
+python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung)
 ```
 
 Die Tests laufen auch automatisch bei jedem Push (GitHub Actions).

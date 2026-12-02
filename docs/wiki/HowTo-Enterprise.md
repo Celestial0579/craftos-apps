@@ -82,7 +82,16 @@ werden angewendet, die Einstellungen wandern mit (Roaming Profile).
   er sie bei 80 % der Laufzeit automatisch beim DC. Ist der DC dann nicht
   erreichbar, das Konto deaktiviert oder die Smartcard gesperrt, gibt es
   keine Verlängerung – der Desktop sperrt, sobald die Zeit abgelaufen ist.
-- Wird ein Konto deaktiviert, beendet der DC seine Sitzungen sofort.
+- **Höchstdauer:** Auch mit Verlängerung endet eine Sitzung nach
+  `maxSitzungStunden` (Standard 12, `0` = unbegrenzt); danach sperrt der
+  Desktop und man meldet sich neu an.
+- **Nur mit TLS:** Das Geheimnis für die Verlängerung gibt der DC nur über
+  TLS aus. Ohne TLS endet jede Sitzung nach `tokenTtl`. Wer das Risiko
+  kennt (im Klartext kann ein Mithörer die Sitzung bis zur Höchstdauer
+  verlängern), schaltet es mit `erneuerungOhneTls = true` trotzdem ein.
+- Wird ein Konto deaktiviert, beendet der DC seine Sitzungen sofort; ein
+  neues Passwort (`ad_admin add`) oder ein neuer Dienstschlüssel
+  (`ad_admin service`) ebenso.
 - Nach einem Neustart des DC sind alle Anmeldungen ungültig: `/net` geht
   erst nach erneuter Anmeldung wieder, der Desktop sperrt spätestens beim
   Ablauf.

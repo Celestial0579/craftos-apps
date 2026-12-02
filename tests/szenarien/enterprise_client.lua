@@ -325,6 +325,33 @@ ip.starte(function()
     ok, err = ad.login("alice", "alicepw")
     T.check("Erneuerung: nach Reaktivierung neue Anmeldung moeglich", ok, err)
 
+    -- Neues Passwort beendet die laufenden Sitzungen des Kontos (sonst liesse
+    -- sich eine Sitzung mit Token und Erneuerungs-Geheimnis weiter verlaengern)
+    local aliceAlt = ad.getSession()
+    _G.__ad_session = nil
+    ad.login("admin", "admin123")
+    local pwNeu = ad.upsertUser({ uid = "alice", password = "alicepw2" })
+    intro = dc({ op = "token_introspect", token = aliceAlt.token, serviceSecret = "test-secret" })
+    T.check("Passwortwechsel: laufende Sitzungen des Kontos enden", pwNeu ~= nil and intro and intro.valid == false)
+    _G.__ad_session = aliceAlt
+    ok = ad.erneuern()
+    T.check("Passwortwechsel: alte Sitzung laesst sich nicht verlaengern", not ok)
+    _G.__ad_session = nil
+    -- Eigenes Passwort aendern: die eigene Sitzung bleibt, andere enden
+    ad.login("admin", "admin123")
+    local adminZweit = ad.getSession()
+    _G.__ad_session = nil
+    ad.login("admin", "admin123")
+    local eigen = ad.upsertUser({ uid = "admin", password = "admin123" })
+    local introEigen = dc({ op = "token_introspect", token = ad.getToken(), serviceSecret = "test-secret" })
+    local introZweit = dc({ op = "token_introspect", token = adminZweit.token, serviceSecret = "test-secret" })
+    T.check("Passwortwechsel: eigene Sitzung bleibt, andere Sitzungen enden",
+      eigen ~= nil and introEigen and introEigen.valid == true and introZweit and introZweit.valid == false)
+    ad.upsertUser({ uid = "alice", password = "alicepw" })
+    ad.logout()
+    ok, err = ad.login("alice", "alicepw")
+    T.check("Passwortwechsel: Anmeldung mit dem neuen Passwort", ok, err)
+
     -- ===== AI-Gateway (Backend-Attrappe statt OpenAI, kein Internet) =====
     local ai = require("ai_client")
     local antwort, voll = ai.ask("Hallo")
@@ -388,7 +415,13 @@ ip.starte(function()
     local nf = fs.open("/net/public/willkommen.txt", "r")
     T.check("Dienstkonto: Netzlaufwerk nutzbar", nf ~= nil and nf.readAll() == "Hallo aus dem Netzlaufwerk")
     if nf then nf.close() end
+    -- Neuer Schluessel (ad_admin service noch einmal): alte Sitzungen enden
+    _G.__ad_session = nil
+    ad.login("admin", "admin123")
+    T.mitAusgabe(function() return shell.run("/Apps/ad_admin.lua", "service", "turtle1", "/etc/ad_machine.key") end)
     ad.logout()
+    intro = sd and dc({ op = "token_introspect", token = sd.token, serviceSecret = "test-secret" })
+    T.check("Dienstkonto: neuer Schluessel beendet die alte Sitzung", intro and intro.valid == false)
 
     -- ===== ai_chat: meldet sich selbst mit dem Maschinenschluessel an =====
     local fenster = window.create(term.current(), 1, 1, 80, 60, false)
