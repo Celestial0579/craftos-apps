@@ -28,6 +28,8 @@ netzwerk dns <name>          # Namensauflösung
 | „DC hat keinen Cryptographic Accelerator“ | Block fehlt am DC | Accelerator anschließen, DC neu starten |
 | Smartcard: „readonly“ beim Ausstellen | Karte ist schon ausgestellt | neue Karte nehmen |
 | Smartcard: „gesperrt“ | zu viele falsche PINs | `smartcard_admin unlock <uid>` |
+| Desktop sperrt mitten in der Arbeit | Anmeldung abgelaufen, Verlängerung ging nicht (DC nicht erreichbar, Konto deaktiviert, Karte gesperrt) | DC erreichbar? Neu anmelden |
+| Einstellungen fehlen am anderen Rechner | Fileserver war beim Ändern nicht erreichbar | am ersten Rechner sperren oder neu anmelden – dann wird hochgeladen |
 
 ## Router-Anzeige lesen
 
@@ -60,4 +62,7 @@ python tests/run.py backbone --craftos "C:\Pfad\CraftOS-PC_console.exe"
 ```
 
 Das Szenario baut zwei Cores, zwei Standorte, Root-DNS und Webserver auf
-und prüft Routing, DNS, Firewall und den Ausfall eines Cores.
+und prüft Routing, DNS, Firewall und den Ausfall eines Cores. Weitere
+Szenarien: `syntax`, `tls`, `dienste` (DNS, DHCP, Mail über MX),
+`enterprise` (AD, Smartcard, SMB, KI) und `desktop` (Login, Sperren,
+Token-Erneuerung, Roaming-Profil, GPO). Ohne Namen laufen alle.

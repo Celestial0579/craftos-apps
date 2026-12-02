@@ -72,6 +72,51 @@ Der Desktop startet mit einem Login-Bildschirm (nicht mit Strg+T zu
 umgehen). Nach dem Login: `/net` im Dateimanager, Gruppenrichtlinien
 werden angewendet, die Einstellungen wandern mit (Roaming Profile).
 
+### Sitzung und Sperren
+
+- **Startmenü → „Sperren / Abmelden“** deckt den Bildschirm sofort ab,
+  gibt offene Dateien auf `/net` frei und zeigt den Login. Meldet sich ein
+  anderer Benutzer an, werden die Fenster des Vorgängers geschlossen.
+- **Token-Erneuerung:** Eine Anmeldung gilt `tokenTtl` Sekunden
+  (`/etc/ad_dc.cfg`, Standard 3600). Solange der Desktop läuft, verlängert
+  er sie bei 80 % der Laufzeit automatisch beim DC. Ist der DC dann nicht
+  erreichbar, das Konto deaktiviert oder die Smartcard gesperrt, gibt es
+  keine Verlängerung – der Desktop sperrt, sobald die Zeit abgelaufen ist.
+- Wird ein Konto deaktiviert, beendet der DC seine Sitzungen sofort.
+- Nach einem Neustart des DC sind alle Anmeldungen ungültig: `/net` geht
+  erst nach erneuter Anmeldung wieder, der Desktop sperrt spätestens beim
+  Ablauf.
+
+### Roaming-Profil
+
+Mit der Gruppenrichtlinie `roamingProfile=true` (in der Standard-Richtlinie
+eingeschaltet) gehören die Desktop-Einstellungen (Hintergrund, Uhr) dem
+Benutzer statt dem Rechner:
+
+- Gespeichert wird sofort beim Ändern: auf dem Fileserver unter
+  `/net/profiles/<benutzer>/desktop.cfg` und als Kopie auf dem Rechner.
+- Ist der Fileserver gerade nicht erreichbar, bleibt die Änderung lokal
+  und wird beim Sperren, Abmelden oder der nächsten Anmeldung hochgeladen.
+- Beim Anmelden gilt das Profil vom Fileserver; ohne Fileserver die lokale
+  Kopie. Andere Benutzer am selben Rechner sehen es nicht.
+- Fileserver oder DC weg? Sperren und Anmelden warten höchstens ein paar
+  Sekunden (ca. 5 s) und machen dann ohne sie weiter.
+
+### Gruppenrichtlinien setzen
+
+```
+ad_admin gpo                                   # alle GPOs anzeigen
+ad_admin gpo set kiosk user:bob 50 lockdown.disableShell=true lockdown.allowedApps=Dateien,Mail
+ad_admin gpo del kiosk
+```
+
+Ziel: `all`, `user:<uid>`, `group:<gruppe>` oder `computer:<id>`; die
+höhere Priorität gewinnt. Einstellungen: `roamingProfile`, `pathExtra`,
+`netDrives`, `lockdown.disableTerminate`, `lockdown.disableRun`,
+`lockdown.disableLua`, `lockdown.disableShell`, `lockdown.allowedApps`.
+Änderungen gelten ab der nächsten Anmeldung bzw. Token-Erneuerung.
+Domain Admins sind vom Lockdown ausgenommen.
+
 ## 4. NFC-Smartcards
 
 Benötigt die Mod **Classic Peripherals** (in FTB Evolution enthalten).
