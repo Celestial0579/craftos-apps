@@ -47,6 +47,10 @@ return {
     text = "Bodyguard (Melee Turtle)", geraet = "turtle",
     dateien = { "bodyguard.lua" }, braucht = { "kampf-basis" },
   },
+  fackeln = {
+    text = "Fackeln (Turtle: dunkle Stellen nach Lichtlevel ausleuchten)", geraet = "turtle",
+    dateien = { "fackeln.lua", "fackeln_kern.lua" },
+  },
 
   -- Computer
   office = {

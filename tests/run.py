@@ -56,6 +56,9 @@ SZENARIEN = {
         (3, "szenarien/dienste/mail_beta.lua"),
         (4, "szenarien/dienste/client.lua"),
     ],
+    "fackeln": [
+        (0, "szenarien/fackeln.lua"),
+    ],
     "enterprise": [
         (0, "szenarien/server/dns.lua"),
         (1, "szenarien/server/dc.lua"),
