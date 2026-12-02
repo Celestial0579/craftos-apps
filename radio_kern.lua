@@ -40,6 +40,7 @@ K.LUECKE_BLOECKE = 3      -- so viele fehlende Bloecke werden mit Stille ueberbr
 -- den Speicher fuer Bloecke klein, auch wenn jemand Bloecke einspeist.
 K.ANNAHME_VORAUS_MS = 5000 -- Bloecke, die spaeter spielen wuerden, werden abgewiesen
 K.MAX_GESPEICHERT = 64    -- so viele Bloecke wartet ein Empfaenger hoechstens
+K.MAX_ALTE_LAEUFE = 64    -- so viele beendete Laeufe merkt er sich hoechstens (60 s)
 K.MIN_SCHLUESSEL = 16     -- Durchsage-Schluessel: Mindestlaenge
 K.INFO_MS      = 2000     -- Info-Rundsendung (Titel, Status)
 K.KONFIG       = "/etc/radio.cfg"
@@ -650,7 +651,7 @@ function K.empfaenger(ip, cfg, opt)
   opt = opt or {}
   local E = setmetatable({
     ip = ip, cfg = cfg, opt = opt, kanal = cfg.kanal, lst = cfg.lautstaerke,
-    lauf = nil, alteLaeufe = {}, anker = nil, bloecke = {}, pcm = {}, lstVon = {},
+    lauf = nil, alteLaeufe = {}, alteNr = 0, anker = nil, bloecke = {}, pcm = {}, lstVon = {},
     hoechste = nil, endeSeq = nil, dekoder = nil, dekodiertBis = nil,
     lautsprecher = {}, timer = {}, wecker = {},
     info = nil, infoZeit = 0, durchsage = nil,
@@ -708,9 +709,25 @@ end
 
 function Empfaenger:neuerLauf(lauf, seq, zeit)
   local t = jetzt()
-  if self.lauf then self.alteLaeufe[self.lauf] = t end
-  for l, z in pairs(self.alteLaeufe) do
-    if t - z > 60000 then self.alteLaeufe[l] = nil end
+  -- Beendete Laeufe 60 s lang ignorieren (verspaetete Bloecke). nr = Reihenfolge,
+  -- die Uhr allein trennt Laeufe in derselben Millisekunde nicht.
+  if self.lauf then
+    self.alteNr = self.alteNr + 1
+    self.alteLaeufe[self.lauf] = { zeit = t, nr = self.alteNr }
+  end
+  local n = 0
+  for l, a in pairs(self.alteLaeufe) do
+    if t - a.zeit > 60000 then self.alteLaeufe[l] = nil else n = n + 1 end
+  end
+  -- Speichergrenze (der Strom ist nicht signiert): die aeltesten vergessen
+  while n > K.MAX_ALTE_LAEUFE do
+    local weg
+    for l, a in pairs(self.alteLaeufe) do
+      if not weg or a.nr < self.alteLaeufe[weg].nr then weg = l end
+    end
+    self.alteLaeufe[weg] = nil
+    n = n - 1
+    self.statistik.abgewiesen = self.statistik.abgewiesen + 1
   end
   self.lauf = lauf
   self.anker = { seq = seq, zeit = zeit }

@@ -104,6 +104,23 @@ local function einzeln()
   T.check("Empfaenger: neuer Lauf weit voraus uebernimmt nicht",
     e2.lauf == 1 and e2.statistik.abgewiesen == vorher + 1, tostring(e2.lauf))
 
+  -- Pruefbefund q38-2: auch beendete Laeufe nur begrenzt merken, aelteste zuerst vergessen
+  local e3 = kern.empfaenger({}, { kanal = 1, lautstaerke = 1 }, { lokal = true })
+  e3.lautsprecher = {}
+  local t3 = kern.jetzt()
+  local function blk3(lauf)
+    e3:paket({ radio = 1, k = 1, typ = "block", lauf = lauf, seq = 0, zeit = t3 + 1000, daten = d })
+  end
+  for i = 1, 200 do blk3(1000 + i) end  -- 199 beendete Laeufe: 64 bleiben, 135 vergessen
+  local gemerkt, vergessen = anzahl(e3.alteLaeufe), e3.statistik.abgewiesen
+  local vorBloecke = e3.statistik.bloecke
+  blk3(1199)                            -- gemerkter alter Lauf: weiter ignoriert
+  T.check("Empfaenger merkt sich hoechstens 64 beendete Laeufe, aelteste zuerst vergessen",
+    kern.MAX_ALTE_LAEUFE == 64 and gemerkt == 64 and vergessen == 135 and e3.lauf == 1200
+      and e3.alteLaeufe[1135] == nil and e3.alteLaeufe[1136] ~= nil and e3.alteLaeufe[1199] ~= nil
+      and e3.statistik.bloecke == vorBloecke,
+    gemerkt .. " gemerkt, " .. vergessen .. " vergessen, Lauf " .. tostring(e3.lauf))
+
   local e = kern.empfaenger({}, { kanal = 2, lautstaerke = 1 }, { lokal = true })
   e:paket({ radio = 1, k = 1, typ = "info", name = "Fremd" })
   e:paket({ radio = 99, k = 2, typ = "info", name = "Zukunft" })

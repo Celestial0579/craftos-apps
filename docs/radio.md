@@ -174,8 +174,8 @@ Nur genau die Brücke freigeben (Adresse und Port), keine ganzen Netze.
   laufenden Strom übernehmen. Der Schlüssel schützt nur das Auslösen einer
   Durchsage vom Pult aus; auch die Quittung an das Pult ist nicht signiert.
   Damit eingespeiste Blöcke keinen Speicher füllen, nimmt ein Empfänger nur
-  Blöcke an, die höchstens 5 s im Voraus spielen, und hält höchstens 64
-  Blöcke vor.
+  Blöcke an, die höchstens 5 s im Voraus spielen, hält höchstens 64 Blöcke
+  vor und merkt sich höchstens 64 beendete Läufe.
 - Die Tests laufen in CraftOS-PC mit einer Lautsprecher-Attrappe, die das
   Puffern von CC: Tweaked nachbildet (CraftOS-PC spielt Audio anders ab).
   Klang und Gleichlauf einmal im Spiel prüfen.
