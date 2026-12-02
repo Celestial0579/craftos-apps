@@ -143,5 +143,10 @@ ip.starte(function()
       ok501 == false and tls.sperrlisteNr() == 0, e501)
     local ok500, e500 = tls.sperrlisteUebernehmen(liste("/disk/crl500"))
     T.check("Sperrliste mit 500 Eintraegen angenommen", ok500 == true and tls.sperrlisteNr() == 1, e500)
+    -- vom Server: tls_ca bei voller Liste (500) und einer weiteren Sperre
+    local voll = liste("/disk/ca_voll") or {}
+    T.check("tls_ca: 501. Sperre abgelehnt, Liste bleibt bei 500 (Grenze der Clients)",
+      voll.nr == 1 and voll.anzahl == 500 and voll.verteilt == false
+      and tostring(voll.text):find("Sperrliste voll", 1, true) ~= nil, voll.text)
   end)
 end)

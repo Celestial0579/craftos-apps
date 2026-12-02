@@ -161,6 +161,14 @@ elseif cmd == "sperren" and args[2] then
   for _, s in ipairs(l.gesperrt) do
     if (s.bis or 0) == 0 or s.bis > jetzt then neu[#neu + 1] = s end
   end
+  -- Eine laengere Liste als tls.MAX_SPERREN nimmt kein Client an: dann lieber
+  -- hier ablehnen, als eine Liste zu verteilen, die alle verwerfen
+  if #neu >= tls.MAX_SPERREN then
+    printError("Sperrliste voll: " .. #neu .. " gueltige Sperren, mehr als " .. tls.MAX_SPERREN
+      .. " nimmt kein Client an. Nicht gesperrt: " .. table.concat(z.namen, ", "))
+    printError("Abgelaufene Zertifikate fallen beim naechsten Sperren von selbst heraus.")
+    return
+  end
   neu[#neu + 1] = { pub = z.pub, zeit = jetzt, bis = tonumber(z.bis) or 0, grund = grund }
   -- Nummer auch im Register merken: geht die Liste verloren, faengt sie
   -- trotzdem nicht wieder bei 1 an

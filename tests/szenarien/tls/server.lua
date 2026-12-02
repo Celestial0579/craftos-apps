@@ -31,6 +31,24 @@ end
 sperrliste(500, 1, "/disk/crl500")
 sperrliste(501, 2, "/disk/crl501")
 
+-- tls_ca sperrt nicht ueber die Grenze der Clients hinaus: Liste der CA mit
+-- 500 Eintraegen, dann eine weitere Sperre. Ergebnis fuer den Client auf Diskette.
+fs.copy("/disk/crl500", "/etc/tls_ca.sperrliste")
+local w = window.create(term.current(), 1, 1, 80, 10, false)
+local alt = term.redirect(w)
+shell.run("/Apps/tls_ca.lua", "sperren", string.rep("ab", 32), "Test")
+term.redirect(alt)
+local ausgabe = {}
+for y = 1, 10 do
+  local zeile = (w.getLine(y) or ""):gsub("%s+$", "")
+  if zeile ~= "" then ausgabe[#ausgabe + 1] = zeile end
+end
+local ca = textutils.unserialize(tls.lies("/etc/tls_ca.sperrliste") or "") or {}
+T.datei("/disk/ca_voll", { text = table.concat(ausgabe, " | "), nr = ca.nr,
+  anzahl = type(ca.gesperrt) == "table" and #ca.gesperrt or -1, verteilt = fs.exists("/etc/tls_sperrliste") })
+fs.delete("/etc/tls_ca.sperrliste")
+if fs.exists("/etc/tls_sperrliste") then fs.delete("/etc/tls_sperrliste") end
+
 -- zuletzt: die CA-Datei ist das Startsignal fuer den Client
 fs.copy("/etc/tls_ca.pub", "/disk/tls_ca.pub")
 
