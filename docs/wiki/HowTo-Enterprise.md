@@ -254,7 +254,8 @@ erlauben weiter tcp nach 10.1.1.12 port 8080
   (von einem Server, der sie schon hat, oder per Diskette). Schon offene
   Verbindungen laufen bis zum Schließen weiter.
 - Die Sperrliste fasst bis zu 500 Einträge. Abgelaufene Zertifikate fallen
-  beim nächsten Sperren heraus.
+  beim nächsten Sperren heraus. Ist sie voll, lehnt `tls_ca sperren` mit
+  „Sperrliste voll“ ab (eine längere Liste nähme kein Client an).
 - TLS schützt gegen **Mithörer mit Ender-Modem** und gegen Angreifer, die
   sich im Netz als Server ausgeben. Es schützt **nicht gegen Server-Admins**
   und alle, die an die Dateien eines Computers kommen: Die Schlüssel liegen

@@ -338,7 +338,9 @@ Handshake-Zeilen werden nur eingelesen, wenn sie höchstens 128 KiB lang sind un
 - Gesperrt wird der öffentliche Server-Schlüssel (`zert.pub`). `tls_ca` erzeugt für jedes Zertifikat
   einen neuen Schlüssel, die Sperre trifft also genau ein Zertifikat.
 - Übernommen wird eine Liste nur mit gültiger CA-Unterschrift, höchstens 500 Einträgen und einer
-  **höheren** Nummer als die eigene.
+  **höheren** Nummer als die eigene. Hat die Liste der CA schon 500 gültige Einträge, lehnt
+  `tls_ca sperren` jede weitere Sperre mit „Sperrliste voll“ ab, statt eine Liste zu verteilen,
+  die kein Client annimmt.
 - Dateien: `/etc/tls_sperrliste` (alle Rechner), `/etc/tls_ca.sperrliste` (Hauptkopie der CA),
   `/etc/tls_ca.register` (`sperrNr`: die Nummer läuft auch nach Verlust der Liste weiter).
 - Die Prüfung steckt in `tls.zertPruefen` und gilt damit für alle TLS-Verbindungen (auch AD, SMB, KI).
@@ -487,13 +489,16 @@ Die Abfragefelder `repo=<besitzer/name>` und `zweig=<zweig>` wählen das Repo (S
   am Anfang und ohne Teil nur aus Punkten (`.`, `..`); andere lehnt es ab und meldet sie. Die
   Zeichenliste ist nötig, weil CC beim Öffnen Zeichen wie `: ? | *` und Leerzeichen am Rand
   entfernt: Aus `.:.` oder ` ..` würde sonst `..`. Gelöscht wird nur innerhalb von `/Apps`.
-- Kein Rückschritt: `/Apps/.update_info` (`{ commit, datum }`) merkt sich den installierten Stand.
-  Liefert eine Quelle einen anderen Commit mit älterer Commit-Zeit (`datum` aus `/stand`: die Zeit
-  des Committers, nicht des Autors, die bei Rebase und Cherry-Pick alt bleibt), bleibt `update`
-  beim installierten Stand, außer ein Stand ist festgehalten. Die Zeit kennt `update` nur
-  vom Spiegel: Nach einem Update direkt von GitHub greift der Schutz erst nach dem nächsten Update
-  über den Spiegel wieder. Zurück auf einen alten Stand für alle: neuer Commit (`git revert`) statt
-  Force-Push, für einzelne Computer `update version <commit>`.
+- Kein Rückschritt: `/Apps/.update_info` (`{ commit, datum, repo, zweig }`) merkt sich den
+  installierten Stand. Liefert eine Quelle für dasselbe Repo und denselben Zweig einen anderen
+  Commit mit älterer Commit-Zeit (`datum` aus `/stand`: die Zeit des Committers, nicht des Autors,
+  die bei Rebase und Cherry-Pick alt bleibt), bleibt `update` beim installierten Stand, außer ein
+  Stand ist festgehalten. Ein anderes Repo oder ein anderer Zweig ist kein Rückschritt. Eine
+  Commit-Zeit, die mehr als einen Tag nach der Uhr des Computers (`os.epoch("utc")`) liegt, gilt
+  als unbekannt: Ein Commit von einem Rechner, dessen Uhr vorgeht, blockiert so keine späteren
+  Updates. Die Zeit kennt `update` nur vom Spiegel: Nach einem Update direkt von GitHub greift der
+  Schutz erst nach dem nächsten Update über den Spiegel wieder. Zurück auf einen alten Stand für
+  alle: neuer Commit (`git revert`) statt Force-Push, für einzelne Computer `update version <commit>`.
 - Netz: Unter dem Desktop nutzt `update` den gemeinsamen Stack (`ip.dienst`). Sonst startet es einen
   eigenen, aber nur mit `/etc/netz.cfg` und wenn kein weiteres Programm läuft (`multishell`): Pro
   Computer darf nur ein Programm den Stack betreiben.
