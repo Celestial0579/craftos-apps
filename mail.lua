@@ -6,9 +6,18 @@
 -- G = gesendete Mails, K = Konto aendern, B = beenden.
 -- Beim Lesen: Strg -> Antworten, Weiterleiten, Loeschen, Zurueck.
 -- Braucht ipstack.lua und ui.lua im selben Ordner.
+--
+-- Der Mailserver wird ueber den MX-Eintrag der Domain gefunden (sonst gilt
+-- der eingetragene Name). Mit /etc/tls_ca.pub verbindet sich das Programm
+-- verschluesselt (SMTPS 465, POP3S 995) und prueft das Zertifikat des
+-- Servers. Klartext nur, wenn der Server kein TLS anbietet und noch nie
+-- verschluesselt geantwortet hat. Im Titel steht dann [TLS] bzw. [offen].
 
 local ip = require("ipstack")
 local ui = require("ui")
+local okTls, tls = pcall(require, "tls")
+if not okTls then tls = nil end
+local TLS_PORT = { [25] = 465, [110] = 995 }
 
 local KONTO, GELESEN, GESENDET = "/.mail_konto", "/.mail_gelesen", "/.mail_gesendet"
 
@@ -45,9 +54,42 @@ end
 local konto = lade(KONTO, nil)
 
 -- ================= Protokolle =================
+local verschluesselt     -- nil = noch nicht verbunden, sonst true/false
+
+-- Mailserver: steht als Server eine Domain mit MX-Eintrag im Konto (z. B.
+-- "post.mc"), dann die Rechner aus dem MX (wie mailserver.lua). Sonst der
+-- Name bzw. die IP selbst. So klappt es auch, wenn die Domain per A-Record
+-- auf einen Webserver zeigt. name = Name fuer die Zertifikatspruefung (TLS).
+local function serverListe()
+  local liste = {}
+  if not ip.ipZahl(konto.server) then
+    local mx = ip.aufloesen(konto.server, "MX")
+    if type(mx) == "table" then
+      for _, e in ipairs(mx) do
+        if type(e) == "table" and (e.ip or e.host) then
+          liste[#liste + 1] = { ziel = e.ip or e.host, name = e.host or e.ip }
+        end
+      end
+    end
+  end
+  if #liste == 0 then liste[1] = { ziel = konto.server, name = konto.server } end
+  return liste
+end
+
 local function verbinde(port)
-  local s, fehler = ip.tcpVerbinde(konto.server, port, 8)
+  local s, fehler, info
+  for _, z in ipairs(serverListe()) do
+    if tls then
+      s, info = tls.verbindeAuto(ip, z.ziel, port, TLS_PORT[port], 8, { host = z.name })
+      if not s then fehler = info end
+    else
+      s, fehler = ip.tcpVerbinde(z.ziel, port, 8)
+      info = { tls = false }
+    end
+    if s then break end
+  end
   if not s then return nil, fehler end
+  verschluesselt = info.tls
   local gruss = s:zeile(10)
   if not gruss then s:schliessen(); return nil, "Server antwortet nicht." end
   return s
@@ -136,13 +178,13 @@ local function senden(an, betreff, zeilen)
     schritt("MAIL FROM:<" .. konto.adresse .. ">", "2")
     for _, a in ipairs(an) do schritt("RCPT TO:<" .. a .. ">", "2") end
     schritt("DATA", "3")
-    local kopf = { "Von: " .. konto.adresse, "An: " .. table.concat(an, ", "),
+    local text = { "Von: " .. konto.adresse, "An: " .. table.concat(an, ", "),
                    "Betreff: " .. betreff, "Datum: " .. os.date("%d.%m.%Y %H:%M"), "" }
-    for _, z in ipairs(kopf) do s:senden(z .. "\n") end
     for _, z in ipairs(zeilen) do
       if z:sub(1, 1) == "." then z = "." .. z end
-      s:senden(z .. "\n")
+      text[#text + 1] = z
     end
+    s:senden(table.concat(text, "\n") .. "\n")    -- in einem Stueck (ueber TLS ein Datensatz)
     schritt(".", "2")
   end)
   befehl(s, "QUIT")
@@ -287,6 +329,11 @@ local function posteingang()
       end
     end
     local titel = konto.adresse .. (liste and (" - " .. #liste .. " Mails") or (" - " .. tostring(fehler)))
+    if verschluesselt then
+      titel = titel .. " [TLS]"
+    elseif verschluesselt == false and tls and tls.caPub() then
+      titel = titel .. " [offen]"      -- CA da, aber Server ohne TLS
+    end
     local n, w = ui.auswahl(titel, eintraege, "Enter lesen  N neu  R neu laden  G gesendet  K Konto  B Ende",
       { n = "neu", r = "laden", g = "gesendet", k = "konto", b = "ende" }, wahl)
     if type(n) == "number" then
