@@ -128,7 +128,8 @@ Brücke → Sender:
   - `{"typ":"lautstaerke","prozent":0..100,"stumm":false}`
   - `{"typ":"status","spielt":true}` – auch als Lebenszeichen, mindestens
     alle 5 s, wenn kein Audio fließt (nach 20 s Stille verbindet der Sender neu)
-  - `{"typ":"fehler","text":"..."}`
+  - `{"typ":"fehler","text":"..."}` – der Sender zeigt „Bruecke: …“, bis
+    `{"typ":"status","spielt":true}` kommt oder er neu verbindet
 
 Sender → Brücke:
 

@@ -71,6 +71,21 @@ local function ablauf()
   parallel.waitForAny(function() probe:brueckeQuelle() end, function() sleep(0.5) end)
   bericht.falsch = probe.meldung
 
+  -- Fehlermeldung der Bruecke: bleibt bei spielt=false, verschwindet bei
+  -- spielt=true; andere Meldungen bleiben stehen
+  local s2 = setmetatable({ cfg = { name = "Probe" }, aktiv = true, eingang = {} }, kern.Sender)
+  local function nach(nachricht)
+    s2:steuerung(textutils.serializeJSON(nachricht))
+    return tostring(s2.meldung)
+  end
+  bericht.meldungen = {
+    nach({ typ = "fehler", text = "snapserver nicht erreichbar" }),
+    nach({ typ = "status", spielt = false }),
+    nach({ typ = "status", spielt = true }),
+    nach({ typ = "hallo", name = "Testbruecke", format = "ogg", protokoll = 1 }),
+    nach({ typ = "status", spielt = true }),
+  }
+
   -- erst senden, wenn beide Empfaenger lauschen
   mock.warteAufDatei({ "/disk/bereit1", "/disk/bereit2" }, 120)
 

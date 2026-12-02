@@ -138,6 +138,11 @@ local function pruefeSender(s)
   T.check("Sender ohne Fehler", #s.fehler == 0, table.concat(s.fehler, " | "))
   T.check("Falscher Bruecken-Schluessel: Ablehnung gemeldet", type(s.falsch) == "string" and s.falsch:find("401", 1, true) ~= nil,
     s.falsch)
+  local mm = s.meldungen or {}
+  T.check("Fehlermeldung der Bruecke bis status spielt=true, andere Meldung bleibt",
+    mm[1] == "Bruecke: snapserver nicht erreichbar" and mm[2] == mm[1] and mm[3] == "nil"
+      and mm[4] == "Bruecke liefert ogg" and mm[5] == "Bruecke liefert ogg",
+    table.concat(mm, " | "))
   T.check("radio durchsage --datei am Sender eingereiht",
     type(s.ortsDurchsage) == "string" and s.ortsDurchsage:find("Durchsage eingereiht", 1, true) ~= nil, s.ortsDurchsage)
   local br, st = s.bruecke, s.statistik

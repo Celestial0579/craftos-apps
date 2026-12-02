@@ -262,6 +262,9 @@ end
 local Sender = {}
 Sender.__index = Sender
 
+-- Vorsilbe fuer Fehlermeldungen der Bruecke ({"typ":"fehler"})
+local BRUECKE_FEHLER = "Bruecke: "
+
 -- opt.quelle = "bruecke" | "datei" | "ton" | "keine", opt.datei = Pfad
 -- opt.mithoeren = false: angeschlossene Lautsprecher am Sender nicht benutzen
 function K.sender(ip, cfg, opt)
@@ -342,9 +345,15 @@ function Sender:steuerung(text)
     self.infoNeu = true
   elseif m.typ == "status" then
     self.spielt = m.spielt == true
+    -- Spielt die Bruecke wieder, ist ihre letzte Fehlermeldung erledigt.
+    -- Andere Meldungen bleiben stehen.
+    if self.spielt and type(self.meldung) == "string"
+       and self.meldung:sub(1, #BRUECKE_FEHLER) == BRUECKE_FEHLER then
+      self.meldung = nil
+    end
     self.infoNeu = true
   elseif m.typ == "fehler" then
-    self.meldung = "Bruecke: " .. tostring(m.text)
+    self.meldung = BRUECKE_FEHLER .. tostring(m.text)
   end
   os.queueEvent("radio_wecken")
 end
