@@ -40,8 +40,12 @@ parallel.waitForAny(ip.netzSchleife, function()
 ip.starte(function()
   T.lauf(function()
     -- Server hochfahren lassen (DNS-Eintraege der Server)
-    T.warteBis(function() return ip.aufloesen("_ldap._tcp.ad.local", "SRV") ~= nil end, 60)
-    T.warteBis(function() return ip.aufloesen("_smb._tcp.ad.local", "SRV") ~= nil end, 30)
+    -- Unter Last tragen sich die Server spaeter ein: auf alle Eintraege warten
+    for _, e in ipairs({ { "_ldap._tcp.ad.local", "SRV" }, { "dc.ad.local" },
+        { "_smb._tcp.ad.local", "SRV" }, { "_ai._tcp.ad.local", "SRV" } }) do
+      T.check("DNS: " .. e[1] .. " eingetragen",
+        T.warteBis(function() return ip.aufloesen(e[1], e[2]) ~= nil end, 60))
+    end
 
     -- ===== Passwort-Login =====
     local ok, err = ad.login("alice", "falsch")

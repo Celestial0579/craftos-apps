@@ -11,11 +11,20 @@ local ip = require("ipstack")
 local HASH_ANNA = "testhash-anna"
 local HASH_BERND = "testhash-bernd"
 
+-- Unter Last kann der erste Versuch scheitern (Name noch nicht im DNS,
+-- Server antwortet spaet): bis zu 30 s lang neu versuchen
 local function verbinde(host, port)
-  local s, err = ip.tcpVerbinde(host, port, 8)
-  if not s then return nil, err end
-  if not s:zeile(10) then s:schliessen(); return nil, "kein Gruss" end
-  return s
+  local ende, err = os.clock() + 30, nil
+  repeat
+    local s
+    s, err = ip.tcpVerbinde(host, port, 8)
+    if s then
+      if s:zeile(10) then return s end
+      s:schliessen(); err = "kein Gruss"
+    end
+    sleep(1)
+  until os.clock() >= ende
+  return nil, err
 end
 
 local function befehl(s, text)
@@ -82,6 +91,7 @@ parallel.waitForAny(ip.netzSchleife, function()
       -- ===== DNS (Server kam per DHCP) =====
       T.check("DNS: Mailserver haben sich eingetragen", T.warteBis(function()
         return type(ip.aufloesen("alpha.test", "MX")) == "table" and type(ip.aufloesen("beta.test", "MX")) == "table"
+          and ip.aufloesen("mail.alpha.test") ~= nil and ip.aufloesen("mail.beta.test") ~= nil
       end, 40))
       local mx = ip.aufloesen("beta.test", "MX")
       T.check("DNS: MX von beta.test zeigt auf mail.beta.test",
