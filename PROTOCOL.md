@@ -292,6 +292,7 @@ Saubere Trennung zwischen gemeinsamen Bibliotheken (`intern = true`), Client-Pak
 | `smartcard-admin` | Admin | `smartcard_admin.lua` | `smartcard`, `ad-basis` |
 | `ai-client` | Client | `ai_client.lua`, `ai_chat.lua` | `netz-basis`, `ent-krypto`, `ad-basis` |
 | `ai-gateway` | Server | `ai_gateway.lua` | `netz-basis`, `ent-krypto` |
+| `gitspiegel` | Server | `gitspiegel.lua` | `netz-basis`, `tls` |
 
 `netz-basis` enthält zusätzlich `cttp.lua`; `browser`, `mail`, `webserver`
 und `mailserver` brauchen `tls`.
@@ -398,3 +399,100 @@ Emulator (CraftOS-PC 2.8.3), Test `tlsdienste`:
   allerersten Kontakt auf Klartext zurück. Danach schützt `/etc/tls_bekannt`. Wer sicher gehen will,
   schreibt `cttps://` oder trägt den Namen vorab in `/etc/tls_bekannt` ein.
 - Eine Sperre wirkt erst, wenn der Client die neue Liste hat. Offene Verbindungen laufen weiter.
+- TLS schützt gegen **Mithörer mit Ender-Modem** und gegen Angreifer im Netz, die Pakete fälschen
+  oder sich als Server ausgeben. Es schützt **nicht gegen Server-Admins** und alle, die an die Dateien
+  eines Computers kommen: Schlüssel (`/etc/tls_server.key`, `/etc/tls_ca.key`) liegen als Dateien im
+  Weltordner.
+- Zufall in CC ist nur **spieltauglich**: `random.initAuto` sammelt Entropie aus Zeitmessungen
+  (mit Cryptographic Accelerator aus dessen Zufallsquelle). Für ein Spiel reicht das, für echte
+  Geheimnisse nicht.
+
+---
+
+## 9. Git-Spiegel (`gitspiegel.lua`) und Quellen von `update.lua`
+
+Ein Computer mit HTTP spiegelt das Repo ins CC-Netz; alle anderen holen den Stand dort, auch ohne
+HTTP. GitHub bekommt so eine Abfrage je Takt statt eine je Computer (ohne Anmeldung 60 pro Stunde
+und Server-IP).
+
+### 9.1 Abgleich mit GitHub
+Je Takt (`takt`, Standard 300 s) und Repo:
+
+1. `GET /repos/<repo>/git/ref/heads/<zweig>`, mit `If-None-Match: <ETag>`, sobald ein Stand da ist.
+   `304` = unverändert, fertig.
+2. Nur bei neuem Commit: `git/commits/<sha>` (Nachricht, Autor, Baum) und
+   `git/trees/<baum>?recursive=1`.
+3. Dateien über `https://raw.githubusercontent.com/<repo>/<commit>/<pfad>` (kein API-Limit). Geladen
+   wird nur, was noch nicht in der Ablage liegt; die Größe muss zum Baum passen.
+
+- Gespiegelt werden `pakete.lua` und alle Dateien darin, mit `pakete = { ... }` in
+  `/etc/gitspiegel.cfg` nur diese Pakete samt Abhängigkeiten.
+- `x-ratelimit-remaining`/`-reset` werden mitgelesen: Bei weniger als 2 freien Abfragen fragt der
+  Spiegel erst nach dem Zurücksetzen wieder.
+- Das ETag wird erst nach einem vollständigen Abgleich gespeichert: Ein abgebrochener Abgleich läuft
+  im nächsten Takt erneut. `os.queueEvent("gitspiegel_jetzt")` gleicht sofort ab.
+
+### 9.2 Ablage
+`/gitspiegel/<besitzer>_<name>_<zweig>/`:
+
+- `objekte/<blob-sha>`: jeder Inhalt einmal je Git-SHA, gepackt. Format `"r" .. inhalt` (ungepackt)
+  oder `"z" ..` LZ77-Bausteine: Byte < 128 = Byte+1 Zeichen folgen unverändert; Byte ≥ 128 =
+  Wiederholung der Länge Byte−125 (3…130), danach 2 Byte Abstand (bis 65535).
+- `staende`: Versionen, neueste zuerst, `textutils.serialize` und gepackt wie oben:
+  `{ commit, zeit, datum, autor, nachricht, dateien = { [pfad] = { sha, groesse } }, alle = { [pfad] = sha } }`.
+  `dateien` = gespiegelte Dateien; `alle` = alle `.lua`-Dateien und alle Dateien aus `pakete.lua`
+  (für `update test` und `update aufraeumen`).
+- `etag`: ETag des letzten Abgleichs.
+- Es bleiben `versionen` Stände (Standard 5); Objekte, die kein Stand mehr braucht, werden gelöscht.
+  Vor dem Laden wird der Platz geprüft (ungepackte Größe + 500 Byte je Datei + 8 KiB). Reicht er
+  nicht, bleibt nur der aktuelle Stand; reicht es dann noch nicht, wird nicht geladen.
+
+### 9.3 Auslieferung (CTTP 80, CTTPS 443)
+Die Abfragefelder `repo=<besitzer/name>` und `zweig=<zweig>` wählen das Repo (Standard: das erste).
+
+| Pfad | Antwort |
+|---|---|
+| `/` | Startseite (`ccml`): Repos, Versionen, letzter Abgleich, GitHub-Abfragen |
+| `/stand[?stand=<commit>]` | `json`: `{ repo, zweig, commit, datum, autor, nachricht, alle, gespiegelt = { [pfad] = groesse } }`. `503`, solange kein Stand da ist; `404` für unbekannte Stände. `stand` = Commit oder sein Anfang (ab 4 Zeichen) |
+| `/staende` | `json`: `[ { commit, datum, autor, nachricht }, ... ]`, neueste zuerst |
+| `/objekt/<sha>` | Inhalt der Datei mit dieser Git-SHA |
+| `/datei/<pfad>[?stand=]` | Inhalt nach Pfad (Standard: neuester Stand) |
+| `/commit/<sha>` | Dateiliste eines Stands (`ccml`) mit Links auf `/datei/...` |
+
+### 9.4 Quellen von `update.lua`
+`/etc/update.cfg`: `{ quelle = "auto" | "github" | "spiegel", spiegel = "git.mc", klartext = true, repo, zweig }`
+(alles optional).
+
+1. **Spiegel** (`auto`, `spiegel`): mit `/etc/tls_ca.pub` nur über `cttps://<spiegel>`; mit
+   `klartext = true` über `<spiegel>` (TLS, wenn möglich). `/stand?repo=..&zweig=..[&stand=..]`,
+   dann `/objekt/<sha>` je Datei, die Größe wird geprüft. Dateien, die der Spiegel nicht hat, kommen
+   über raw von GitHub (wenn HTTP da ist).
+2. **GitHub** (`auto`, wenn der Spiegel nicht antwortet; `github`): `git/ref/heads/<zweig>` (entfällt
+   bei festgehaltenem Stand), `git/trees/<commit>?recursive=1`, Dateien über raw.
+
+- Festgehaltener Stand: `/Apps/.update_version` (`{ commit = <sha> }`), gesetzt mit
+  `update version <commit>`, gelöscht mit `update version aktuell`.
+- Netz: Unter dem Desktop nutzt `update` den gemeinsamen Stack (`ip.dienst`). Sonst startet es einen
+  eigenen, aber nur mit `/etc/netz.cfg` und wenn kein weiteres Programm läuft (`multishell`): Pro
+  Computer darf nur ein Programm den Stack betreiben.
+- Dateien werden binär geladen und geschrieben (`binary = true`, Modus `"wb"`).
+
+### 9.5 Messwerte und Grenzen
+Emulator (CraftOS-PC 2.8.3), Test `gitspiegel` und eine Messung mit allen Paketdateien:
+
+| Was | Wert |
+|---|---|
+| Erster Abgleich, alle 63 Dateien aus `pakete.lua` (670 KB) | 1,2 s, gepackt 312 KB (47 %) |
+| Erster Abgleich Testrepo (10 Dateien, 111 KB) | ca. 1 s, gepackt 45 KB |
+| `update installiere` über CTTPS, 6 Dateien | ca. 0,95 s (davon ca. 0,6 s Zufallsgenerator) |
+| `ipstack.lua` (34 KB) über CTTP | ca. 40 ms |
+
+- Platz: Der Spiegel braucht für seine Programme rund 270 KB (davon `ccryptolib` 125 KB), ein
+  vollständiger Stand gepackt rund 310 KB; jede weitere Version nur ihre geänderten Dateien. Bei
+  1 MB je Computer (`computer_space_limit`, Standard) passen so einige Versionen. Mehr Platz in der
+  Serverkonfiguration oder `pakete = { ... }` schaffen Luft.
+- Ein falscher Spiegel (fremder Computer mit DNS-Eintrag `git.mc`) kommt ohne Zertifikat der CA
+  nicht durch, weil `update` nur `cttps` nimmt. Wer den Spiegel-Computer übernimmt oder Admin des
+  Servers ist, kann Programme unterschieben: den Spiegel schützen wie die CA.
+- Ob GitHub `304`-Antworten ohne Anmeldung mitzählt, ist offen (laut Doku frei nur mit Token). Mit
+  Takt 300 s sind es höchstens 12 von 60 Abfragen je Stunde.

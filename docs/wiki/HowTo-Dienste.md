@@ -56,6 +56,71 @@ Spart Wege und funktioniert auch, wenn das Backbone weg ist:
   und **POP3S 995**. Zwischen Mailservern wird dann verschlüsselt
   zugestellt, wo der andere Server es kann.
 
+## Git-Spiegel
+
+Ohne Anmeldung erlaubt GitHub 60 Abfragen pro Stunde – für alle Computer
+des Minecraft-Servers zusammen. Der Git-Spiegel holt den Stand der Apps
+einmal je Takt (Standard 5 Minuten, und nur bei neuem Commit mehr als eine
+Abfrage) und verteilt ihn im Netz. Alle anderen Computer laden von ihm und
+brauchen selbst **kein HTTP**.
+
+1. Eigener Computer **mit HTTP** in Basis 0, feste IP **`10.0.0.80`**:
+
+   ```
+   update installiere gitspiegel
+   netzwerk einrichten          # kein DHCP: IP 10.0.0.80, Gateway 10.0.0.1, DNS 10.0.0.53
+   ```
+
+2. An der CA ein Zertifikat ausstellen (siehe
+   [HowTo: Enterprise](HowTo-Enterprise), „Web und Mail verschlüsseln“) und
+   auf dem Spiegel als `/etc/tls_server.key` ablegen:
+
+   ```
+   tls_ca ausstellen /disk/git.key git.mc 10.0.0.80
+   ```
+
+3. Starten: `gitspiegel`. Für den Autostart `/startup/50_gitspiegel.lua`
+   mit `shell.run("/Apps/gitspiegel.lua")` anlegen.
+4. Im Router von Basis 0 freigeben:
+
+   ```
+   erlauben weiter tcp nach 10.0.0.80 port 443
+   ```
+
+Auf den anderen Computern ist nichts zu tun: Mit Netz und
+`/etc/tls_ca.pub` fragt `update` von selbst zuerst `git.mc` und meldet
+„Update … von git.mc (TLS)“. Antwortet der Spiegel nicht, geht es wie
+bisher zu GitHub.
+
+| Befehl | Wirkung |
+|---|---|
+| `update quelle` | zeigt, woher geladen wird |
+| `update quelle auto` | erst Spiegel, dann GitHub (Standard) |
+| `update quelle github` / `spiegel [name]` | nur GitHub / nur den Spiegel (anderer Name möglich) |
+| `update quelle klartext an` | Spiegel auch ohne TLS – nur, wenn es keine CA gibt |
+| `update version` | Versionen auf dem Spiegel |
+| `update version <commit>` | auf diesem Stand bleiben (z. B. nach einem fehlerhaften Update) |
+| `update version aktuell` | wieder dem neuesten Stand folgen |
+
+Im Browser zeigt `git.mc` die gespeicherten Versionen und ihre Dateien.
+
+Ohne TLS nimmt `update` den Spiegel nicht: Sonst könnte jeder, der einen
+Computer `git.mc` nennt, allen anderen Programme unterschieben.
+
+Einstellungen in `/etc/gitspiegel.cfg` (wird beim ersten Start angelegt):
+
+| Feld | Bedeutung |
+|---|---|
+| `name` | DNS-Name, Standard `git.mc` |
+| `takt` | Sekunden zwischen zwei Abfragen, Standard 300 |
+| `versionen` | wie viele Stände aufgehoben werden, Standard 5 |
+| `repos` | `{ { repo = "Celestial0579/craftos-apps", zweig = "main" }, ... }` |
+| `pakete` | nur diese Pakete spiegeln, z. B. `{ "browser", "mail" }` (spart Platz) |
+
+Platz: ein vollständiger Stand braucht gepackt rund 310 KB, der Spiegel
+selbst rund 270 KB. Jede weitere Version kostet nur die geänderten Dateien.
+Wird es knapp, räumt der Spiegel alte Versionen weg.
+
 ## Firewall-Freigaben
 
 Der Grundschutz des Netz-Assistenten lässt von außen **nur Antworten**
@@ -70,6 +135,12 @@ erlauben weiter tcp nach 10.1.1.20 port 465    # Mail verschlüsselt (SMTPS)
 erlauben weiter tcp nach 10.1.1.20 port 110    # Mail (Abruf)
 erlauben weiter tcp nach 10.1.1.20 port 995    # Mail-Abruf verschlüsselt (POP3S)
 erlauben weiter udp nach 10.1.0.53 port 53     # eigener DNS
+```
+
+Für den Git-Spiegel in Basis 0 (Router von Basis 0):
+
+```
+erlauben weiter tcp nach 10.0.0.80 port 443    # Git-Spiegel (CTTPS)
 ```
 
 Regeln werden von oben nach unten geprüft, die **erste passende gilt**.
@@ -93,8 +164,8 @@ standard <ein|weiter> <erlauben|sperren>
 |---|---|
 | UDP 53 | DNS |
 | UDP 67 | DHCP |
-| TCP 80 | Web (CTTP) |
-| TCP 443 | Web verschlüsselt (CTTPS) |
+| TCP 80 | Web (CTTP), Git-Spiegel |
+| TCP 443 | Web verschlüsselt (CTTPS), Git-Spiegel |
 | TCP 25 / 110 | Mail (SMTP / POP3) |
 | TCP 465 / 995 | Mail verschlüsselt (SMTPS / POP3S) |
 | UDP+TCP 179 | Routing (Hello / Sitzungen) |

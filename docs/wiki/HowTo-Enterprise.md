@@ -255,3 +255,10 @@ erlauben weiter tcp nach 10.1.1.12 port 8080
   Verbindungen laufen bis zum Schließen weiter.
 - Die Sperrliste fasst bis zu 500 Einträge. Abgelaufene Zertifikate fallen
   beim nächsten Sperren heraus.
+- TLS schützt gegen **Mithörer mit Ender-Modem** und gegen Angreifer, die
+  sich im Netz als Server ausgeben. Es schützt **nicht gegen Server-Admins**
+  und alle, die an die Dateien eines Computers kommen: Die Schlüssel liegen
+  als Dateien im Weltordner.
+- Der Zufall in CC ist nur **spieltauglich** (Zeitmessungen, mit
+  Cryptographic Accelerator besser) – gut genug für das Spiel, nicht für
+  echte Geheimnisse. Keine echten Passwörter im Spiel benutzen.
