@@ -248,16 +248,18 @@ local function pruefeSender(s)
     tostring(q.ungueltig) .. " ungueltig, " .. tostring(q.empfangen) .. " Byte")
   local nf = q.nachFehler or {}
   T.check("Bruecke: Fehler beim Lesen trennt (Anzeige getrennt) und verbindet neu",
-    nf.verbunden == false and nf.meldung == "Bruecke: Verbindung nach Fehler getrennt (kaputt)"
+    q.quelleEnde == nil and nf.verbunden == false
+      and nf.meldung == "Bruecke: Verbindung nach Fehler getrennt (kaputt)"
       and (q.geschlossen or 0) >= 1 and (q.verbindungen or 0) >= 2,
-    tostring(nf.meldung) .. ", " .. tostring(q.verbindungen) .. " Verbindungen")
+    tostring(nf.meldung) .. ", " .. tostring(q.verbindungen) .. " Verbindungen, Quelle endete: "
+      .. tostring(q.quelleEnde))
   local w = q.wache or {}
   T.check("Bruecke: Wache startet abgestuerzte Quelle neu, Anzeige getrennt",
     q.wacheOk == true and q.wacheStarts == 2 and w.verbunden == false
       and w.meldung == "Bruecke: Quelle neu gestartet (absturz)" and w.neustarts == 1,
     tostring(w.meldung))
   T.check("Bruecke: Texte gekuerzt, nur Texte uebernommen",
-    q.fehlerLaenge == #"Bruecke: " + 120 and q.format == "Bruecke liefert unbekanntes Format"
+    q.texteOk == true and q.fehlerLaenge == #"Bruecke: " + 120 and q.format == "Bruecke liefert unbekanntes Format"
       and q.name == "nil" and q.nameLaenge == 40,
     tostring(q.fehlerLaenge) .. " / " .. tostring(q.format) .. " / " .. tostring(q.nameLaenge))
   T.check("radio durchsage --datei am Sender eingereiht",

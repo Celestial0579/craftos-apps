@@ -136,7 +136,12 @@ local function ablauf()
   end
   local s5 = probeSender({ bruecke = URL, name = "Probe" })
   s5.audio = function() error("kaputt", 0) end
-  parallel.waitForAny(function() s5:brueckeQuelle() end, function()
+  -- pcall: ein Fehler, der aus der Quelle entkommt, laesst nur diese Probe
+  -- scheitern, nicht das ganze Szenario
+  parallel.waitForAny(function()
+    local ok, err = pcall(s5.brueckeQuelle, s5)
+    q.quelleEnde = ok and "beendet" or tostring(err)
+  end, function()
     mock.warte(function() return geschlossen >= 1 end, 5)
     q.nachFehler = { verbunden = s5.verbunden, meldung = tostring(s5.meldung) }
     mock.warte(function() return verbindungen >= 2 end, 10)
@@ -158,12 +163,14 @@ local function ablauf()
 
   -- 6: Texte der Bruecke gekuerzt, nur Texte uebernommen
   local s7 = probeSender()
-  s7:steuerung(textutils.serializeJSON({ typ = "fehler", text = string.rep("x", 100000) }))
+  local ok1 = pcall(s7.steuerung, s7, textutils.serializeJSON({ typ = "fehler", text = string.rep("x", 100000) }))
   q.fehlerLaenge = #tostring(s7.meldung)
-  s7:steuerung('{"typ":"hallo","name":{},"format":{"a":1}}')
+  local ok2 = pcall(s7.steuerung, s7, '{"typ":"hallo","name":{},"format":{"a":1}}')
   q.format, q.name = tostring(s7.meldung), tostring(s7.brueckeName)
-  s7:steuerung(textutils.serializeJSON({ typ = "hallo", name = string.rep("n", 100), format = "dfpwm" }))
+  local ok3 = pcall(s7.steuerung, s7,
+    textutils.serializeJSON({ typ = "hallo", name = string.rep("n", 100), format = "dfpwm" }))
   q.nameLaenge = #tostring(s7.brueckeName)
+  q.texteOk = ok1 and ok2 and ok3
 
   -- erst senden, wenn beide Empfaenger lauschen
   mock.warteAufDatei({ "/disk/bereit1", "/disk/bereit2" }, 120)
