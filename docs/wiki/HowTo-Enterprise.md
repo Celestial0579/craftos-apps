@@ -60,6 +60,15 @@ Disk Drive mit Diskette anschließen. Beim ersten Start entstehen
 `public`, `profiles` (jeder sieht nur sein eigenes Profil) und `apps`
 (nur Admins dürfen schreiben).
 
+**Offene Dateien:** Eine Datei auf `/net` wird beim Schließen gespeichert.
+Bricht ein Programm vorher ab (Strg+T, Netz weg, Zeitlimit), bleibt die
+alte Datei unverändert – nie leer oder halb geschrieben. Wer eine Datei
+offen hat, sperrt sie für andere (Schreiben exklusiv, Lesen gemeinsam).
+Vergessene oder lange unbenutzte Dateien (`handleLeerlauf` in
+`/etc/smb.cfg`, Standard 600 s) gibt der Rechner von selbst wieder frei;
+ist er ganz weg, löst der Fileserver die Sperre nach `lockTtl`
+(`/etc/smb_server.cfg`, Standard 60 s).
+
 ## 3. Desktops
 
 ```

@@ -189,24 +189,31 @@ Jede Anfrage enthält `token` (AD-Session-Token). Der Server validiert das Token
 
 - **`smb_list_shares`**: `{ id, op = "smb_list_shares", token }` → `{ id, ok = true, shares = { "public", "profiles" } }`
 - **`smb_stat`**: `{ id, op = "smb_stat", token, path = "/public/test.txt" }` → `{ id, ok = true, exists = true, isDir = false, size = 123, readOnly = false, locked = false }`
-- **`smb_list`**: `{ id, op = "smb_list", token, path = "/public" }` → `{ id, ok = true, entries = { { name = "a.txt", isDir = false, size = 10, readOnly = false }, ... } }` *(füttert direkt den Client-Stat-Cache)*
+- **`smb_list`**: `{ id, op = "smb_list", token, path = "/public" }` → `{ id, ok = true, entries = { { name = "a.txt", isDir = false, size = 10, readOnly = false }, ... } }` *(füttert direkt den Client-Stat-Cache; temporäre Dateien `.~smb-*` offener Schreib-Handles fehlen, Pfade mit solchen Namen lehnt der Server bei allen Operationen mit `ERR_FORBIDDEN` ab)*
 - **`smb_mkdir`**: `{ id, op = "smb_mkdir", token, path }` → `{ id, ok = true }`
 - **`smb_delete`**: `{ id, op = "smb_delete", token, path }` → `{ id, ok = true }`
 - **`smb_move`**: `{ id, op = "smb_move", token, src, dst }` → `{ id, ok = true }`
-- **`smb_open`**: `{ id, op = "smb_open", token, path, mode = "r"|"w"|"a", lockMode = "shared"|"exclusive" }`
-  → `{ id, ok = true, handle = "h_1", lockToken = "lk_1", size = 123, expiresAt = <epoch_ms> }`
+- **`smb_open`**: `{ id, op = "smb_open", token, path, mode = "r"|"w"|"a", ref = "<hex>" }`
+  → `{ id, ok = true, handle = "h_1", lockToken = "lk_1", size = 123, expiresAt = <epoch_ms>, lockTtl = 60 }`
+  - `ref` (optional): Kennung des Clients für dieses Öffnen. Kommt die Antwort nicht an (Zeitlimit, Strg+T), verwirft der Client das Handle über `smb_close { ref, verwerfen = true }`; ein danach noch eintreffendes `smb_open` mit derselben `ref` lehnt der Server ab.
+  - Schreiben (`"w"`, `"a"`) geht in eine temporäre Datei `.~smb-<handle>-<name>` neben dem Ziel (bei `"a"` mit Kopie des alten Inhalts). Erst `smb_close` ersetzt die Zieldatei; bis dahin sehen andere die alte Datei. Ein Verzeichnis als Ziel wird abgelehnt (`ERR_BAD_REQUEST`).
 - **`smb_read_chunk`**: `{ id, op = "smb_read_chunk", token, handle, offset, length = 2048 }`
   → `{ id, ok = true, data_b64 = "<base64>", eof = false }`
 - **`smb_write_chunk`**: `{ id, op = "smb_write_chunk", token, handle, data_b64 = "<base64>" }`
   → `{ id, ok = true, written = <n> }`
-- **`smb_close`**: `{ id, op = "smb_close", token, handle }` → `{ id, ok = true }`
-- **`smb_lock_renew`**: `{ id, op = "smb_lock_renew", token, lockToken }` → `{ id, ok = true, expiresAt = <epoch_ms> }`
-- **`smb_release_locks`**: `{ id, op = "smb_release_locks", token }` → `{ id, ok = true, released = <n> }`
+- **`smb_close`**: `{ id, op = "smb_close", token, handle | ref, verwerfen = false }` → `{ id, ok = true, verworfen = false }`
+  - Ohne `verwerfen` speichert `smb_close` (Schreib-Handle: temporäre Datei ersetzt das Ziel). Mit `verwerfen = true` wird nichts gespeichert, die alte Datei bleibt.
+  - Unbekanntes oder abgelaufenes Handle: `ERR_NOT_FOUND` (beim Schreiben ist dann nichts gespeichert); mit `verwerfen = true` dagegen `ok = true, verworfen = false`.
+- **`smb_lock_renew`**: `{ id, op = "smb_lock_renew", token, lockTokens = { "lk_1", ... } }` → `{ id, ok = true, renewed = <n>, expiresAt = <epoch_ms>, fehlend = { ... } }`
+  - Verlängert nur die genannten Locks dieses Tokens; eine leere Liste ist ein reines Lebenszeichen. `fehlend` = genannte Locks, die der Server nicht (mehr) kennt – deren Handles sind geschlossen. *(Ohne `lockTokens` – alte Clients – verlängert er alle Locks des Tokens.)*
+- **`smb_release_locks`**: `{ id, op = "smb_release_locks", token }` → `{ id, ok = true, released = <n> }` *(schließt alle Handles des Tokens ohne zu speichern)*
 
 ### 4.3 Atomares File-Locking
-- Schreibmodi (`"w"`, `"a"`) erwerben automatisch ein **exklusives Lock** (`ttl = 60` s); Lesemodi (`"r"`) ein **Shared-Lock**.
-- Verwaiste Locks (z. B. nach Client-Absturz) verfallen nach `60` s automatisch, sofern der Client-Daemon sie nicht per `smb_lock_renew` (alle `25` s) verlängert.
-- Beim Auto-Lock (siehe 5.4) oder Logout ruft der Client sofort `smb_release_locks` auf (mit Zeitlimit; scheitert es, verfallen die Locks nach ihrer `ttl`).
+- Schreibmodi (`"w"`, `"a"`) erwerben automatisch ein **exklusives Lock**, Lesemodi (`"r"`) ein **Shared-Lock** – je Handle genau eins, gültig `lockTtl` Sekunden (`/etc/smb_server.cfg`, Standard 60). Jeder Zugriff über das Handle (`smb_read_chunk`, `smb_write_chunk`) verlängert es.
+- Läuft ein Lock ab, schließt der Server auch das Handle: Nicht abgeschlossenes Schreiben wird verworfen (temporäre Datei gelöscht), spätere Zugriffe auf das Handle scheitern. Reste nach einem Absturz des Servers löscht er beim Start.
+- **Client (`smb_client`):** Der Daemon verlängert nur die Locks der Handles, die bei ihm noch offen sind (alle 25 s, bei kurzer `lockTtl` alle `lockTtl/3` s). Nicht mehr offen ist ein Handle, sobald es geschlossen wurde, kein Programm es mehr referenziert (Strg+T, vergessenes `close`; erkannt per Garbage Collection), es länger als `handleLeerlauf` Sekunden (`/etc/smb.cfg`, Standard 600, `0` = nie) unbenutzt war oder ein Zugriff gescheitert ist. Solche Handles lässt der Client vor dem nächsten Öffnen/Löschen/Verschieben bzw. bei der nächsten Wartung verwerfen (`smb_close` mit `verwerfen = true`); klappt das nicht, verfällt der Lock nach `lockTtl`.
+- Ein Programm erfährt das beim nächsten Zugriff auf das Handle (Fehler). Lese-, Schreib- und Speicherfehler (`close`) meldet das Handle als Lua-Fehler statt sie zu verschlucken – ein abgebrochenes Lesen sieht nie wie ein vollständiges Dateiende aus.
+- Beim Auto-Lock (siehe 5.4) oder Logout ruft der Client sofort `smb_release_locks` auf (mit Zeitlimit; scheitert es, verfallen die Locks nach ihrer `lockTtl`).
 
 ### 4.4 `/net`-VFS-Overlay (`smb_client.lua`)
 - Wrappt die globale `fs`-API (`fs.list`, `fs.exists`, `fs.isDir`, `fs.isReadOnly`, `fs.getSize`, `fs.open`, `fs.makeDir`, `fs.delete`, `fs.move`, `fs.copy`, `fs.getDir`, `fs.attributes`, `fs.getFreeSpace`) und hält eine persistente TCP-Verbindung mit automatischem Reconnect.

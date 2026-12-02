@@ -22,6 +22,9 @@ local function ladeCfg()
     domain = "ad.local",
     host = "smb.ad.local",
     port = 445,
+    -- Sekunden ohne Zugriff, nach denen ein offenes Handle aufgegeben wird
+    -- (sein Lock wird nicht mehr verlaengert; 0 = nie)
+    handleLeerlauf = 600,
   })
 end
 
@@ -169,13 +172,6 @@ local function rpc(req)
   return resp, err
 end
 
-function C.releaseAllLocks()
-  if ad.getToken() then
-    pcall(rpc, { op = "smb_release_locks" })
-  end
-  C.clearCache()
-end
-
 local function holeStat(rel)
   if rel == "" then
     return { exists = true, isDir = true, size = 0, readOnly = true }
@@ -218,27 +214,121 @@ local function holeListe(rel)
   return names
 end
 
+-- ================= Offene Handles =================
+-- Der Client verlaengert nur die Locks seiner offenen Handles (Daemon,
+-- C.wartung). Ein Handle gilt nicht mehr als offen, wenn
+--   * das Programm es geschlossen hat,
+--   * kein Programm es mehr referenziert (Strg+T, vergessenes close: die
+--     Garbage Collection raeumt es weg, hier nur schwach referenziert),
+--   * es laenger als handleLeerlauf Sekunden (/etc/smb.cfg) unbenutzt war,
+--   * ein Zugriff darauf gescheitert ist.
+-- Dann soll der Server es verwerfen (smb_close mit verwerfen = true; beim
+-- Schreiben bleibt die alte Datei). Das geht vor dem naechsten Oeffnen,
+-- Loeschen oder Verschieben bzw. bei der naechsten Wartung raus; klappt es
+-- nicht, laeuft der Lock am Server nach lockTtl ab. Ein abgebrochenes
+-- smb_open (keine Antwort, Strg+T) wird ueber seine Kennung "ref" verworfen.
+-- Der Zustand ist global, damit auch eine zweite Instanz des Moduls (eigenes
+-- require eines Programms) vom Daemon des Desktops mitversorgt wird.
+local zustand = _G.__smb_handles
+if not zustand then
+  zustand = { offene = {}, verwerfen = {}, naechsteWartung = 0 }
+  _G.__smb_handles = zustand
+end
+local zustaende = setmetatable({}, { __mode = "k" }) -- Handle-Tabelle -> st
+local LEERLAUF = 600 -- s, Standard fuer handleLeerlauf
+
+local function bald()
+  zustand.naechsteWartung = math.min(zustand.naechsteWartung, os.clock() + 1)
+end
+
+-- Handle aus der Liste der offenen nehmen; verwerfenLassen = der Server
+-- soll es ohne Speichern schliessen
+local function vergiss(st, verwerfenLassen)
+  zustand.offene[st] = nil
+  st.geschlossen = true
+  if verwerfenLassen and st.token then
+    zustand.verwerfen[#zustand.verwerfen + 1] = { token = st.token, handle = st.handle, ref = st.ref }
+    bald()
+  end
+end
+
+-- Liegengebliebene Handles beim Server verwerfen lassen (nur die der
+-- aktuellen Sitzung; die einer alten Sitzung raeumt der Server selbst ab)
+local function meldeVerworfene()
+  local liste = zustand.verwerfen
+  while true do
+    local tok = ad.getToken()
+    for i = #liste, 1, -1 do
+      if liste[i].token ~= tok then table.remove(liste, i) end
+    end
+    local v = liste[1]
+    if not v then return end
+    local req = { op = "smb_close", verwerfen = true }
+    if v.handle then req.handle = v.handle else req.ref = v.ref end
+    local ok, resp = pcall(rpc, req)
+    if not ok then error(resp, 0) end -- Abbruch (Strg+T): Eintrag bleibt
+    if not resp then return end        -- keine Antwort: spaeter noch einmal
+    for i = 1, #liste do
+      if liste[i] == v then table.remove(liste, i); break end
+    end
+  end
+end
+
+local function fehlerText(ok, a, b)
+  if not ok then return tostring(a) end
+  return tostring((a and a.err) or b or "keine Antwort")
+end
+
 -- ================= Remote File-Handles =================
 local function oeffneRemote(rel, mode)
   local bin = mode:find("b", 1, true) ~= nil
   local baseMode = mode:sub(1, 1)
-  local resp, err = rpc({ op = "smb_open", path = rel, mode = mode })
-  if not resp or not resp.ok then
-    return nil, (resp and resp.err) or err or "Oeffnen fehlgeschlagen"
+  meldeVerworfene()
+  local tok = ad.getToken()
+  local ref = krypto.randomHex(8)
+  local okR, resp, err = pcall(rpc, { op = "smb_open", path = rel, mode = mode, ref = ref })
+  if not okR or not resp then
+    -- Abgebrochen oder keine Antwort: Der Server hat das Handle vielleicht
+    -- trotzdem angelegt (samt Lock) - verwerfen lassen
+    if tok then vergiss({ token = tok, ref = ref }, true) end
+    if not okR then error(resp, 0) end
+    return nil, err or "Oeffnen fehlgeschlagen"
   end
-  local handleId = resp.handle
+  if not resp.ok then
+    return nil, resp.err or "Oeffnen fehlgeschlagen"
+  end
 
+  local ttl = tonumber(resp.lockTtl) or 60
+  local st = {
+    handle = resp.handle, lockToken = resp.lockToken, token = tok, ttl = ttl,
+    zuletzt = os.clock(), anker = setmetatable({}, { __mode = "v" }),
+  }
+  -- Vor jedem Zugriff: noch offen? (sonst Fehler wie bei fs-Handles)
+  local function pruefe()
+    if st.geschlossen then error(st.fehler or "Handle geschlossen", 0) end
+    st.zuletzt = os.clock()
+  end
+  -- Gescheiterter Zugriff: Handle aufgeben (Server verwirft es) und melden
+  local function scheitert(was, ok, a, b)
+    st.fehler = was .. " fehlgeschlagen: " .. fehlerText(ok, a, b)
+    vergiss(st, true)
+    if not ok then error(a, 0) end -- z. B. Strg+T unveraendert weitergeben
+    error(st.fehler, 0)
+  end
+
+  local h = {}
   if baseMode == "r" then
     local buf = ""
     local pos = 1
     local offset = 0
     local eof = false
-    local closed = false
 
+    -- Lesefehler melden (nicht als Dateiende: sonst saehe ein Programm nur
+    -- einen Teil der Datei und hielte ihn fuer vollstaendig)
     local function ladeMehr()
-      if eof or closed then return false end
-      local r = rpc({ op = "smb_read_chunk", handle = handleId, offset = offset, length = CHUNK_SIZE })
-      if not r or not r.ok then eof = true; return false end
+      if eof then return false end
+      local ok, r, rErr = pcall(rpc, { op = "smb_read_chunk", handle = st.handle, offset = offset, length = CHUNK_SIZE })
+      if not (ok and r and r.ok) then scheitert("Lesen", ok, r, rErr) end
       local raw = krypto.b64Decode(r.data_b64 or "")
       offset = offset + #raw
       if #raw > 0 then buf = buf:sub(pos) .. raw; pos = 1 end
@@ -246,9 +336,8 @@ local function oeffneRemote(rel, mode)
       return #raw > 0
     end
 
-    local h = {}
     function h.read(n)
-      if closed then error("Handle geschlossen", 0) end
+      pruefe()
       if bin and not n then n = 1 end
       if not n then
         if pos > #buf and not ladeMehr() then return nil end
@@ -263,7 +352,7 @@ local function oeffneRemote(rel, mode)
       return out
     end
     function h.readLine(withTrailing)
-      if closed then error("Handle geschlossen", 0) end
+      pruefe()
       while true do
         local nl = buf:find("\n", pos, true)
         if nl then
@@ -282,22 +371,20 @@ local function oeffneRemote(rel, mode)
       end
     end
     function h.readAll()
-      if closed then error("Handle geschlossen", 0) end
+      pruefe()
       while not eof do ladeMehr() end
       local rest = buf:sub(pos)
       pos = #buf + 1
       return rest
     end
     function h.close()
-      if not closed then
-        closed = true
-        pcall(rpc, { op = "smb_close", handle = handleId })
-      end
+      if st.geschlossen then return end
+      -- Lesen: nichts zu speichern. Ohne Antwort soll der Server verwerfen.
+      local ok, r = pcall(rpc, { op = "smb_close", handle = st.handle })
+      vergiss(st, not (ok and r))
     end
-    return h
   else
     local writeBuf = {}
-    local closed = false
     local function leerePuffer()
       if #writeBuf == 0 then return end
       local data = table.concat(writeBuf)
@@ -305,14 +392,13 @@ local function oeffneRemote(rel, mode)
       local p = 1
       while p <= #data do
         local chunk = data:sub(p, p + CHUNK_SIZE - 1)
-        rpc({ op = "smb_write_chunk", handle = handleId, data_b64 = krypto.b64Encode(chunk) })
+        local ok, r, wErr = pcall(rpc, { op = "smb_write_chunk", handle = st.handle, data_b64 = krypto.b64Encode(chunk) })
+        if not (ok and r and r.ok) then scheitert("Schreiben", ok, r, wErr) end
         p = p + CHUNK_SIZE
       end
-      invalidierePfad("net/" .. rel)
     end
-    local h = {}
     function h.write(v)
-      if closed then error("Handle geschlossen", 0) end
+      pruefe()
       local s = type(v) == "number" and bin and string.char(v) or tostring(v)
       writeBuf[#writeBuf + 1] = s
       if #writeBuf >= 8 then leerePuffer() end
@@ -321,18 +407,91 @@ local function oeffneRemote(rel, mode)
       h.write(tostring(v) .. "\n")
     end
     function h.flush()
-      if not closed then leerePuffer() end
+      pruefe()
+      leerePuffer()
     end
+    -- Erst smb_close speichert die Datei am Server; scheitert es, bleibt
+    -- dort die alte Datei und close meldet einen Fehler
     function h.close()
-      if not closed then
-        leerePuffer()
-        closed = true
-        pcall(rpc, { op = "smb_close", handle = handleId })
-        invalidierePfad("net/" .. rel)
+      if st.geschlossen then return end
+      leerePuffer()
+      local ok, r, cErr = pcall(rpc, { op = "smb_close", handle = st.handle })
+      invalidierePfad("net/" .. rel)
+      if not (ok and r and r.ok) then scheitert("Speichern", ok, r, cErr) end
+      vergiss(st, false)
+    end
+  end
+
+  st.anker.h = h
+  zustaende[h] = st
+  zustand.offene[st] = true
+  -- kurze Lock-Zeit am Server: rechtzeitig verlaengern
+  zustand.naechsteWartung = math.min(zustand.naechsteWartung, os.clock() + math.max(1, ttl / 3))
+  return h
+end
+
+-- Schreib-Handle ohne Speichern aufgeben (z. B. Kopieren gescheitert)
+local function verwirf(h)
+  local st = h and zustaende[h]
+  if st and not st.geschlossen then
+    st.fehler = "Handle verworfen"
+    vergiss(st, true)
+  end
+end
+
+-- Wartung (Daemon, alle 25 s bzw. ein Drittel der Lock-Zeit): verwaiste
+-- Handles verwerfen, die Locks der offenen verlaengern
+function C.wartung()
+  local jetzt = os.clock()
+  local leerlauf = tonumber(ladeCfg().handleLeerlauf) or LEERLAUF
+  local tok = ad.getToken()
+  local lts, kuerzeste = {}, nil
+  for st in pairs(zustand.offene) do
+    if st.anker.h == nil then
+      vergiss(st, true)
+    elseif st.token ~= tok then
+      st.fehler = "Sitzung beendet"
+      vergiss(st, false)
+    elseif leerlauf > 0 and jetzt - st.zuletzt > leerlauf then
+      st.fehler = "Handle war laenger als " .. leerlauf .. " s unbenutzt - Datei wieder freigegeben"
+      vergiss(st, true)
+    else
+      lts[#lts + 1] = st.lockToken
+      kuerzeste = math.min(kuerzeste or st.ttl, st.ttl)
+    end
+  end
+  zustand.naechsteWartung = jetzt + (kuerzeste and math.max(1, math.min(25, kuerzeste / 3)) or 25)
+  if not tok then return end
+  meldeVerworfene()
+  -- Leere Liste = nur Lebenszeichen (haelt die Verbindung offen)
+  local ok, resp = pcall(rpc, { op = "smb_lock_renew", lockTokens = lts })
+  if not ok then error(resp, 0) end
+  if resp and resp.ok and type(resp.fehlend) == "table" then
+    -- Locks, die der Server nicht mehr kennt (abgelaufen): Handles sind zu
+    local weg = {}
+    for _, lt in pairs(resp.fehlend) do weg[lt] = true end
+    for st in pairs(zustand.offene) do
+      if weg[st.lockToken] then
+        st.fehler = "Datei-Sperre abgelaufen - Handle geschlossen"
+        vergiss(st, false)
       end
     end
-    return h
   end
+end
+
+-- Abmelden/Sperren: alle Handles und Locks dieser Sitzung beim Server
+-- freigeben (nicht gespeichertes Schreiben verwirft der Server)
+function C.releaseAllLocks()
+  for st in pairs(zustand.offene) do
+    st.fehler = "Netzlaufwerk getrennt (abgemeldet oder gesperrt)"
+    vergiss(st, false)
+  end
+  local liste = zustand.verwerfen
+  for i = #liste, 1, -1 do liste[i] = nil end
+  if ad.getToken() then
+    pcall(rpc, { op = "smb_release_locks" })
+  end
+  C.clearCache()
 end
 
 -- ================= VFS-Overlay =================
@@ -391,6 +550,7 @@ function C.install()
     if not istNetPfad(p) then return origFs.delete(p) end
     local rel = netRelativ(p)
     if rel == "" then error("Kann /net nicht loeschen", 0) end
+    meldeVerworfene()   -- eigene liegengebliebene Locks zuerst freigeben
     local resp, err = rpc({ op = "smb_delete", path = rel })
     if not resp or not resp.ok then error((resp and resp.err) or err or "delete fehlgeschlagen", 0) end
     invalidierePfad(p)
@@ -414,19 +574,28 @@ function C.install()
     if not r then error(rErr or "Quelle nicht lesbar", 0) end
     local w, wErr = fs.open(dst, "wb")
     if not w then r.close(); error(wErr or "Ziel nicht schreibbar", 0) end
-    while true do
-      local chunk = r.read(CHUNK_SIZE)
-      if not chunk then break end
-      w.write(chunk)
-      krypto.yield()
+    local ok, fehler = pcall(function()
+      while true do
+        local chunk = r.read(CHUNK_SIZE)
+        if not chunk then break end
+        w.write(chunk)
+        krypto.yield()
+      end
+    end)
+    pcall(r.close)
+    if not ok then
+      -- Abbruch: das Ziel nicht halb speichern
+      verwirf(w)
+      pcall(w.close)
+      error(fehler, 0)
     end
-    r.close()
     w.close()
   end
 
   fs.move = function(src, dst)
     if not istNetPfad(src) and not istNetPfad(dst) then return origFs.move(src, dst) end
     if istNetPfad(src) and istNetPfad(dst) then
+      meldeVerworfene()
       local resp, err = rpc({ op = "smb_move", src = netRelativ(src), dst = netRelativ(dst) })
       if not resp or not resp.ok then error((resp and resp.err) or err or "move fehlgeschlagen", 0) end
       invalidierePfad(src)
@@ -451,16 +620,18 @@ function C.install()
   end
 end
 
--- Hintergrund-Daemon fuer Lock-Verlaengerung und Event-Reaktion
+-- Hintergrund-Daemon: Wartung (Locks der offenen Handles verlaengern,
+-- verwaiste verwerfen), sobald faellig - Takt 1 s, damit auch eine kurze
+-- Lock-Zeit am Server rechtzeitig verlaengert wird
 function C.daemon()
   C.install()
-  local renewTimer = os.startTimer(25)
+  local takt = os.startTimer(1)
   while true do
     local e, a = os.pullEvent()
-    if e == "timer" and a == renewTimer then
-      renewTimer = os.startTimer(25)
-      if ad.getToken() and not busy then
-        pcall(rpc, { op = "smb_lock_renew" })
+    if e == "timer" and a == takt then
+      takt = os.startTimer(1)
+      if ad.getToken() and not busy and os.clock() >= zustand.naechsteWartung then
+        pcall(C.wartung)
       end
     elseif e == "ad_logout" or e == "smb_release_locks" then
       C.releaseAllLocks()
