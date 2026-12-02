@@ -94,6 +94,7 @@ local zeichenTimer = nil
 local naechsteNr = 0
 local netz = nil           -- gemeinsamer IP-Stack (falls vorhanden)
 local netzFehler = nil
+local angemeldetAls = nil  -- Benutzer der Desktop-Sitzung (bleibt beim Sperren bekannt)
 local uhrTimer = nil       -- Sekundentakt der Hauptschleife (Uhr, Ablauf-Pruefung)
 
 -- ================= Programme =================
@@ -943,10 +944,41 @@ local function abmelden()
   _G.__ad_session = nil
 end
 
+local function sitzungsBenutzer()
+  local s = adMod and adMod.getSession()
+  return s and s.user and s.user.uid or nil
+end
+
+-- Alle Fenster beenden (wie der Schliessen-Knopf). Ohne Sitzung: der
+-- Aufraeumcode der Programme soll nicht mit den Rechten des Neuen laufen.
+local function alleFensterSchliessen()
+  local sitzung = _G.__ad_session
+  _G.__ad_session = nil
+  local liste = {}
+  for _, a in ipairs(apps) do liste[#liste + 1] = a end
+  for _, a in ipairs(liste) do
+    for _ = 1, 3 do
+      if a.beendet then break end
+      fortsetzen(a, { "terminate", n = 1 })
+    end
+    entferne(a)
+  end
+  _G.__ad_session = sitzung
+  menueOffen, ziehen, mausZiel = false, nil, nil
+end
+
 adSperren = function()
   if not adMod then return end
   abmelden()
   anmeldungErzwingen("Desktop gesperrt", "Bitte neu anmelden")
+  local neu = sitzungsBenutzer()
+  if neu ~= angemeldetAls then
+    -- Benutzerwechsel: Fenster des Vorgaengers schliessen. Sonst saehe der
+    -- Neue dessen Daten und koennte z. B. ein offenes Terminal trotz
+    -- Lockdown-GPO weiterbenutzen.
+    alleFensterSchliessen()
+  end
+  angemeldetAls = neu
   wendeGpoAn()
   neuZeichnen = true
   -- Der Sperrdialog hat alle Ereignisse abgeholt, auch den Sekundentakt.
@@ -992,6 +1024,7 @@ local function enterpriseStarten()
   end
 
   anmeldungErzwingen("Enterprise Login", "Anmeldung an " .. adMod.ladeCfg().domain)
+  angemeldetAls = sitzungsBenutzer()
   wendeGpoAn()
 end
 
