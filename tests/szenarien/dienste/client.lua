@@ -134,23 +134,40 @@ parallel.waitForAny(ip.netzSchleife, function()
       T.check("Mail: gefaelschter Absender einer fremden Domain abgelehnt", f1:sub(1, 3) == "550", f1)
       T.check("Mail: Absender der eigenen Domain nur mit AUTH", f2:sub(1, 3) == "530", f2)
 
-      -- ===== mail.lua: Konto bernd@beta.test, Server = Domain -> MX =====
-      T.datei("/.mail_konto", { adresse = "bernd@beta.test", server = "beta.test", hash = HASH_BERND })
-      local fenster = window.create(term.current(), 1, 1, 51, 19, false)
-      local alt = term.redirect(fenster)
-      local titel
-      parallel.waitForAny(function()
-        shell.run("/Apps/mail.lua")
-      end, function()
-        T.warteBis(function()
-          titel = (fenster.getLine(1) or ""):gsub("%s+$", "")
-          return titel:find("bernd@beta.test - ", 1, true) ~= nil
-        end, 30)
-        os.queueEvent("char", "b")   -- Posteingang beenden
-        sleep(3)
-      end)
-      term.redirect(alt)
+      -- ===== mail.lua: Posteingang oeffnen, Titelzeile zurueckgeben =====
+      local function mailTitel(konto)
+        T.datei("/.mail_konto", konto)
+        local fenster = window.create(term.current(), 1, 1, 51, 19, false)
+        local alt = term.redirect(fenster)
+        local titel
+        parallel.waitForAny(function()
+          shell.run("/Apps/mail.lua")
+        end, function()
+          T.warteBis(function()
+            titel = (fenster.getLine(1) or ""):gsub("%s+$", "")
+            return titel:find(konto.adresse .. " - ", 1, true) ~= nil
+          end, 30)
+          os.queueEvent("char", "b")   -- Posteingang beenden
+          sleep(3)
+        end)
+        term.redirect(alt)
+        return titel
+      end
+
+      -- Konto bernd@beta.test, Server = Domain -> MX
+      local titel = mailTitel({ adresse = "bernd@beta.test", server = "beta.test", hash = HASH_BERND })
       T.check("mail.lua: Postfach der Domain ueber MX gefunden", titel ~= nil and titel:find("1 Mails", 1, true) ~= nil, titel)
+
+      -- Server = Hostname: kein MX. Ein Fremder traegt fuer genau diesen
+      -- Namen einen MX auf seinen Rechner ein (hier: mail.alpha.test, dort
+      -- hat bernd kein Konto) - mail.lua darf ihm den Konto-Hash nicht schicken.
+      ip.dnsEintragen("mail.beta.test", "MX", { pref = 5, host = "mail.alpha.test" })
+      local fremd = ip.aufloesen("mail.beta.test", "MX")
+      T.check("DNS: fremder MX fuer den Hostnamen mail.beta.test eingetragen",
+        type(fremd) == "table" and fremd[1] and fremd[1].host == "mail.alpha.test", tostring(fremd))
+      titel = mailTitel({ adresse = "bernd@beta.test", server = "mail.beta.test", hash = HASH_BERND })
+      T.check("mail.lua: Hostname direkt verbunden, fremder MX ignoriert",
+        titel ~= nil and titel:find("1 Mails", 1, true) ~= nil, titel)
     end)
   end)
 end)

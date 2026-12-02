@@ -45,13 +45,18 @@ end
 local konto = lade(KONTO, nil)
 
 -- ================= Protokolle =================
--- Mailserver: steht als Server eine Domain mit MX-Eintrag im Konto (z. B.
--- "post.mc"), dann die Rechner aus dem MX (wie mailserver.lua). Sonst der
--- Name bzw. die IP selbst. So klappt es auch, wenn die Domain per A-Record
--- auf einen Webserver zeigt.
+-- Mailserver: Ist als Server die Domain der eigenen Adresse eingetragen
+-- (Standard, z. B. "post.mc" fuer steve@post.mc), dann die Rechner aus dem
+-- MX dieser Domain (wie mailserver.lua). So klappt es auch, wenn die Domain
+-- per A-Record auf einen Webserver zeigt. Ein anderer Name (z. B.
+-- "mail.post.mc") oder eine IP wird direkt verbunden: MX-Eintraege kann
+-- jeder Rechner im Netz anlegen - fuer einen Namen ohne MX koennte ein
+-- Fremder sonst einen eintragen und bekaeme den Konto-Hash (wirkt wie das
+-- Passwort).
 local function serverListe()
   local liste = {}
-  if not ip.ipZahl(konto.server) then
+  local domain = konto.adresse and konto.adresse:lower():match("@(.+)$")
+  if not ip.ipZahl(konto.server) and domain and tostring(konto.server):lower() == domain then
     local mx = ip.aufloesen(konto.server, "MX")
     if type(mx) == "table" then
       for _, e in ipairs(mx) do

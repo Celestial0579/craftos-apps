@@ -15,7 +15,7 @@ Dieses Dokument definiert die Architektur, die gemeinsamen Transport- und Framin
 `dnsserver.lua` und `ipstack.lua` unterstützen abwärtskompatibel typisierte DNS-Records (**`A`**, **`CNAME`**, **`MX`**, **`SRV`**, **`TXT`**):
 - **`A`**: Hostname → IPv4-Adresse (Standard bei `ip.aufloesen(name)`). CNAME-Ketten werden automatisch aufgelöst (max. Tiefe 5).
 - **`CNAME`**: Alias → Ziel-Hostname.
-- **`MX`**: Mail-Routing für Domains (`{ pref = 10, host = "mail.ad.local" }`). `mailserver.lua` trägt zusätzlich zu seinem `A`-Record einen `MX`-Record ein; `mail.lua` und `mailserver.lua` fragen bevorzugt `MX` ab (mit Fallback auf `A`).
+- **`MX`**: Mail-Routing für Domains (`{ pref = 10, host = "mail.ad.local" }`). `mailserver.lua` trägt zusätzlich zu seinem `A`-Record einen `MX`-Record ein und stellt fremde Domains über deren `MX` zu (mit Fallback auf `A`). `mail.lua` fragt `MX` nur ab, wenn im Konto als Server die Domain der eigenen Adresse steht (Standard beim Einrichten); ein anderer Name oder eine IP wird direkt verbunden. Grund: `MX`-Einträge kann jeder Rechner ohne Anmeldung anlegen – für einen Hostnamen ohne `MX` (z. B. `mail.ad.local`) könnte ein Fremder einen eintragen und bekäme bei POP3/SMTP-AUTH den Konto-Hash, der wie ein Passwort wirkt.
 - **`SRV`**: Dienst-Erkennung (`_ldap._tcp.ad.local`, `_smb._tcp.ad.local`, `_ai._tcp.ad.local` → `{ prio, weight, port, target }`).
 - **`TXT`**: Text-Metadaten (z. B. SPF/Domain-Hinweise).
 
