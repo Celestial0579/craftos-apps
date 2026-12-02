@@ -234,6 +234,23 @@ ip.starte(function()
     T.check("SMB: Pfad-Ausbruch verhindert", raus and not (raus.ok and raus.exists), raus and (raus.err or tostring(raus.exists)))
     ok = pcall(fs.makeDir, "/net/apps/boese")
     T.check("SMB: Schreiben in apps fuer Nutzer verboten", not ok)
+    -- Abgebrochener Zugriff (Strg+T, waehrend ein Programm auf die Antwort
+    -- wartet): Danach darf /net weder haengen noch die verspaetete Antwort
+    -- an einen anderen Aufruf ausliefern
+    local abbruch = coroutine.create(function() return fs.exists("/net/public/abbruch.txt") end)
+    coroutine.resume(abbruch)                         -- Anfrage ist raus
+    local okA, errA = coroutine.resume(abbruch, "terminate")
+    T.check("SMB: Zugriff mit Strg+T abgebrochen", not okA and tostring(errA):find("Terminated", 1, true) ~= nil, errA)
+    sleep(0.5)                                        -- Antwort dazu kommt an
+    smb.clearCache()
+    local inhalt
+    parallel.waitForAny(function()
+      local g = fs.open("/net/public/willkommen.txt", "r")
+      inhalt = g and g.readAll()
+      if g then g.close() end
+    end, function() sleep(20) end)
+    T.check("SMB: nach dem Abbruch richtige Antworten, kein Haengen",
+      inhalt == "Hallo aus dem Netzlaufwerk", tostring(inhalt))
 
     -- ===== Token-Erneuerung (Sitzung verlaengern, solange sie aktiv ist) =====
     local s0 = ad.getSession()

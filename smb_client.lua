@@ -98,20 +98,32 @@ local function rpc(req)
       s:schliessen(); sock = nil
       return nil, sErr
     end
-    local resp, rErr = proto.recvMsg(s, 15)
-    if not resp then
-      s:schliessen(); sock = nil
-      return nil, rErr
+    while true do
+      local resp, rErr = proto.recvMsg(s, 15)
+      if not resp then
+        s:schliessen(); sock = nil
+        return nil, rErr
+      end
+      -- Antwort auf eine fruehere, abgebrochene Anfrage: ueberspringen
+      if resp.id == req.id then return resp end
     end
-    return resp
   end
 
-  local resp, err = versuch()
-  if not resp then
-    -- Einmaliger Reconnect-Versuch
-    resp, err = versuch()
-  end
+  -- Bricht der Aufruf mit einem Fehler ab (z. B. Strg+T im Programm), busy
+  -- freigeben - sonst haengt danach jeder Zugriff auf /net - und die
+  -- Verbindung verwerfen, auf der die Antwort noch aussteht
+  local ok, resp, err = pcall(function()
+    local r, e = versuch()
+    if not r then
+      r, e = versuch()   -- einmaliger Reconnect-Versuch
+    end
+    return r, e
+  end)
   busy = false
+  if not ok then
+    if sock then sock:schliessen(true); sock = nil end
+    error(resp, 0)
+  end
   return resp, err
 end
 

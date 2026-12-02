@@ -171,7 +171,7 @@ local function kanal(tcp, keyRaus, keyRein)
     local d = puffer; puffer = ""
     return d
   end
-  function s:schliessen() tcp:schliessen() end
+  function s:schliessen(ohneWarten) tcp:schliessen(ohneWarten) end
   return s
 end
 
