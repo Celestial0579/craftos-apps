@@ -58,6 +58,8 @@ Damit braucht ein Energie- oder Kisten-Programm keine Sonderwege je Mod.
 | | Funkturm (`radio_tower`), RFID-Scanner, Scanner | `broadcast`, `setFrequency`, `scan` | später |
 | **Supplementaries** | Kanone (`cannon`), Lautsprecher | `setPitch`, `setYaw`, `setPower`, `ignite` | später |
 | **Neo Vitae** | Altar (`ara_vitae`), Ritualstein, Spiritus-Speicher, Athanor | `getEssence`, `getCapacity`, `getProgress`, `getTier`, `isActive` | Altar-Monitor |
+| **EnderStorage** | Ender-Kiste, Ender-Tank | keine eigene Anbindung; generisch als `inventory` / `fluid_storage` – gleiche Farbcodes haben an jedem Ort denselben Inhalt | geteiltes Lager zwischen Standorten |
+| **DimStorage** | Dimensional Chest | über Advanced Peripherals: `getChannel`, `setChannel`, `getOwner`; Inhalt generisch als `inventory` | geteiltes Lager zwischen Standorten |
 | **MoreRed CCT Compat** | Bündelkabel | über `redstone.getBundledInput` / `setBundledOutput` | Redstone-Pult |
 | **Immersive Engineering, PneumaticCraft, EnderIO, Sable** | Anbindung vorhanden, Funktionen erst zur Laufzeit | im Spiel prüfen; Energie und Inventare gehen generisch | später |
 
@@ -70,7 +72,8 @@ Damit braucht ein Energie- oder Kisten-Programm keine Sonderwege je Mod.
    herstellen lassen. *Umgesetzt.*
 3. **reaktor** – Mekanism-Spaltreaktor mit Notabschaltung bei Schaden, wenig
    Kühlmittel oder vollem Abfalltank.
-4. Lager-Ausbau: Inventory Manager (direkt ins Spielerinventar), QIO.
+4. Lager-Ausbau: Inventory Manager (direkt ins Spielerinventar), QIO,
+   geteiltes Lager zwischen Standorten über EnderStorage oder DimStorage.
 5. Player Detector + Chat Box: Tür, Begrüßung, Alarm.
 6. Create: Bestell-Terminal (Stock Ticker), Bahnhofsanzeige (Station + Display Link).
 7. Draconic Evolution: Energiekern und Flow Gate im Energie-Monitor, danach
