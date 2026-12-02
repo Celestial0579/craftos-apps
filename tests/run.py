@@ -41,6 +41,13 @@ SZENARIEN = {
         (0, "szenarien/tls/server.lua"),
         (1, "szenarien/tls/client.lua"),
     ],
+    "dienste": [
+        (0, "szenarien/dienste/dns.lua"),
+        (1, "szenarien/dienste/dhcp.lua"),
+        (2, "szenarien/dienste/mail_alpha.lua"),
+        (3, "szenarien/dienste/mail_beta.lua"),
+        (4, "szenarien/dienste/client.lua"),
+    ],
     "enterprise": [
         (0, "szenarien/server/dns.lua"),
         (1, "szenarien/server/dc.lua"),

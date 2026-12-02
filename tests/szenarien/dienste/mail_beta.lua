@@ -1,0 +1,5 @@
+-- Mailserver fuer beta.test auf 10.0.0.26 (traegt mail.beta.test + MX ein)
+local T = require("t")
+periphemu.create("top", "modem")
+T.netz("10.0.0.26")
+shell.run("/Apps/mailserver.lua", "beta.test")

@@ -28,6 +28,64 @@ end
 
 local function sitzung() return _G.__ad_session end
 
+-- Der Desktop zeichnet in ein Fenster, damit der Test den Bildschirm lesen kann
+local W, H = term.getSize()
+local bild = window.create(term.current(), 1, 1, W, H, true)
+term.redirect(bild)
+
+local function zeile(y) return (bild.getLine(y)) or "" end
+local function bildText() return T.fensterText(bild) end
+local function taskleiste() return zeile(H) end
+
+-- Desktop-Symbol suchen: Beschriftung steht ab Spalte 5
+local function symbolZeile(name)
+  for y = 1, H - 1 do
+    local z = zeile(y)
+    if z:sub(5, 4 + #name) == name and z:sub(5 + #name, 5 + #name):match("^%s?$") then return y end
+  end
+end
+
+local function klick(x, y)
+  os.queueEvent("mouse_click", 1, x, y)
+  os.queueEvent("mouse_up", 1, x, y)
+end
+
+local function taste(k) os.queueEvent("key", k, false) end
+
+-- Startmenue oeffnen, Text lesen, wieder schliessen
+local function startmenue()
+  klick(2, H)
+  warteBis(function() return bildText():find("Sperren / Abmelden", 1, true) ~= nil end, 5)
+  local text = bildText()
+  taste(keys.backspace)
+  warteBis(function() return not bildText():find("Sperren / Abmelden", 1, true) end, 5)
+  return text
+end
+
+-- Titelleiste eines offenen Fensters: " <Titel> ... _ + x"
+-- Rueckgabe: Zeile und Spalte des Schliessen-Knopfs
+local function fenster(name)
+  for y = 1, H - 1 do
+    local _, ende = zeile(y):find(name .. "%s+_ %+ x")
+    if ende then return y, ende end
+  end
+end
+
+-- Desktop-Symbol anklicken und warten, bis das Fenster offen ist
+local function oeffne(name)
+  local y = symbolZeile(name)
+  if not y then return false end
+  klick(3, y)
+  return warteBis(function() return fenster(name) ~= nil end, 5)
+end
+
+-- Fenster ueber seinen x-Knopf schliessen
+local function schliesse(name)
+  local y, x = fenster(name)
+  if y then klick(x, y) end
+  return y ~= nil and warteBis(function() return fenster(name) == nil end, 5)
+end
+
 -- Desktop mit Accelerator/Leser-Attrappen; Ausstellen erledigt der Test selbst
 -- am DC, deshalb hier eine bereits beschriebene Karte mit bekanntem Schluessel.
 local karte = {}
@@ -122,6 +180,73 @@ end, function()
     warte(2)
     tippe("alice"); warte(0.5); tippe("alicepw")
     T.check("Passwort-Login ohne Leser", warteBis(function() return sitzung() ~= nil end, 15))
+
+    -- ===== GPO-Lockdown: per ad_admin gesetzt, wirkt am Desktop =====
+    -- Kontrolle: alice hat keinen Lockdown
+    T.check("alice: Symbole Terminal und Dateien sichtbar", warteBis(function()
+      return symbolZeile("Terminal") ~= nil and symbolZeile("Dateien") ~= nil
+    end, 10), bildText())
+    local menue = startmenue()
+    T.check("alice: Startmenue mit Ausfuehren", menue:find("Ausfuehren...", 1, true) ~= nil, menue)
+    T.check("alice: Dateien geoeffnet", oeffne("Dateien"), bildText())
+    os.queueEvent("terminate")
+    T.check("alice: Strg+T beendet das Programm im Fenster",
+      warteBis(function() return bildText():find("Beendet", 1, true) ~= nil end, 5), bildText())
+    T.check("alice: Fenster schliessen", schliesse("Dateien"), bildText())
+    T.check("alice: Terminal geoeffnet", oeffne("Terminal"), bildText())
+
+    -- Sperren; am Sperrbildschirm setzt ein Admin (eigene Sitzung im
+    -- Hintergrund) per ad_admin eine Kiosk-GPO fuer bob
+    adMod.logout()
+    T.check("Sperrbildschirm erscheint", warteBis(function()
+      return bildText():find("Desktop gesperrt", 1, true) ~= nil
+    end, 10), bildText())
+    local okAdmin = adMod.login("admin", "admin123")
+    local erg, aus = T.mitAusgabe(function()
+      return shell.run("/Apps/ad_admin.lua", "gpo", "set", "kiosk", "user:bob", "50",
+        "lockdown.disableTerminate=true", "lockdown.disableRun=true", "lockdown.disableShell=true",
+        "lockdown.disableLua=true", "lockdown.allowedApps=Dateien,Mail")
+    end)
+    local gpos = okAdmin and adMod.listGpos()
+    local kiosk
+    for _, g in ipairs(gpos and gpos.gpos or {}) do
+      if g.id == "kiosk" then kiosk = g end
+    end
+    local ld = kiosk and kiosk.settings and kiosk.settings.lockdown or {}
+    T.check("ad_admin gpo set: Kiosk-GPO am DC gespeichert",
+      erg[2] == true and kiosk ~= nil and kiosk.target == "user:bob" and kiosk.priority == 50
+      and ld.disableTerminate == true and ld.disableShell == true
+      and type(ld.allowedApps) == "table" and ld.allowedApps[1] == "Dateien" and ld.allowedApps[2] == "Mail", aus)
+    erg, aus = T.mitAusgabe(function() return shell.run("/Apps/ad_admin.lua", "gpo", "set", "kiosk", "lockdown.foo=1") end)
+    T.check("ad_admin gpo set: unbekannte Einstellung abgelehnt", aus:find("Unbekannte Einstellung", 1, true) ~= nil, aus)
+    erg, aus = T.mitAusgabe(function() return shell.run("/Apps/ad_admin.lua", "gpo") end)
+    T.check("ad_admin gpo: Liste zeigt die Einstellungen",
+      aus:find("[kiosk]", 1, true) ~= nil and aus:find("lockdown.allowedApps=Dateien,Mail", 1, true) ~= nil, aus)
+    adMod.logout()
+
+    -- bob meldet sich am gesperrten Desktop an
+    tippe("bob"); warte(0.5); tippe("bobpw")
+    T.check("bob: Anmeldung am gesperrten Desktop", warteBis(function()
+      local s = sitzung()
+      return s ~= nil and s.user.uid == "bob"
+    end, 15))
+    local s = sitzung()
+    T.check("bob: Sitzung hat die Kiosk-GPO", s and s.gpo and s.gpo.lockdown and s.gpo.lockdown.disableTerminate == true)
+    warteBis(function() return symbolZeile("Mail") ~= nil end, 10)
+    T.check("Benutzerwechsel: Fenster von alice sind zu",
+      fenster("Terminal") == nil and not taskleiste():find("Terminal", 1, true), bildText())
+    T.check("bob: nur erlaubte Symbole (Dateien, Mail)",
+      symbolZeile("Dateien") ~= nil and symbolZeile("Mail") ~= nil and symbolZeile("Terminal") == nil
+      and symbolZeile("Lua") == nil and symbolZeile("AD-Admin") == nil, bildText())
+    menue = startmenue()
+    T.check("bob: kein Ausfuehren und kein Desktop beenden im Startmenue",
+      menue:find("Sperren / Abmelden", 1, true) ~= nil and not menue:find("Ausfuehren", 1, true)
+      and not menue:find("Desktop beenden", 1, true), menue)
+    T.check("bob: Dateien geoeffnet", oeffne("Dateien"), bildText())
+    os.queueEvent("terminate")
+    warte(1.5)
+    T.check("bob: Strg+T beendet das Programm nicht",
+      not bildText():find("Beendet", 1, true) and fenster("Dateien") ~= nil, bildText())
   end)
   warte(3600)
 end)
