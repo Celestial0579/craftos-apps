@@ -261,4 +261,8 @@ function A.setGpo(policy)
   return adminCall({ op = "gpo_set", policy = policy })
 end
 
+function A.deleteGpo(gpoId)
+  return adminCall({ op = "gpo_delete", gpoId = gpoId })
+end
+
 return A

@@ -148,7 +148,11 @@ Persistiert auf dem DC:
 - **`ldap_delete_user`**: `{ id, op = "ldap_delete_user", token, uid }` → `{ id, ok = true }`
 - **`sc_enroll_begin`** / **`user_set_smartcard`**: Smartcard ausstellen, entsperren, widerrufen (siehe 5.2)
 - **`gpo_get`**: `{ id, op = "gpo_get", token, computerId }` → `{ id, ok = true, gpo = {...} }`
+- **`gpo_list`**: `{ id, op = "gpo_list", token }` → `{ id, ok = true, gpos = { {...}, ... } }`
 - **`gpo_set`**: `{ id, op = "gpo_set", token, policy = {...} }` → `{ id, ok = true }`
+  *(Legt die GPO an oder ersetzt die mit gleicher `id`. `id` aus Buchstaben, Ziffern, `_` und `-`; `target` Text, `priority` Zahl, `settings` Tabelle – sonst `ERR_BAD_REQUEST`.)*
+- **`gpo_delete`**: `{ id, op = "gpo_delete", token, gpoId }` → `{ id, ok = true }` *(die `default_domain`-GPO lässt sich nicht löschen)*
+- Kommandozeile: `ad_admin gpo` (anzeigen), `ad_admin gpo set <id> [ziel] [prio] [schluessel=wert ...]`, `ad_admin gpo del <id>`. GPOs gelten ab der nächsten Anmeldung.
 
 ---
 

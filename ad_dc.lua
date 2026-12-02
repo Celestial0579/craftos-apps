@@ -538,7 +538,11 @@ local function verarbeite(req, clientIp)
   elseif op == "gpo_set" then
     if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
     local pol = req.policy
-    if type(pol) ~= "table" or type(pol.id) ~= "string" then
+    -- Grob pruefen: eine kaputte GPO wuerde sonst jede Anmeldung scheitern lassen
+    if type(pol) ~= "table" or type(pol.id) ~= "string" or not pol.id:match("^[%w_%-]+$")
+      or (pol.target ~= nil and type(pol.target) ~= "string")
+      or (pol.priority ~= nil and type(pol.priority) ~= "number")
+      or (pol.settings ~= nil and type(pol.settings) ~= "table") then
       return proto.errResp(id, "ERR_BAD_REQUEST", "Ungueltige Policy")
     end
     local ersetzt = false
@@ -548,6 +552,21 @@ local function verarbeite(req, clientIp)
     if not ersetzt then db.gpos[#db.gpos + 1] = pol end
     speichereDb()
     return proto.okResp(id)
+
+  elseif op == "gpo_delete" then
+    if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
+    local gid = type(req.gpoId) == "string" and req.gpoId or ""
+    if gid == "default_domain" then
+      return proto.errResp(id, "ERR_BAD_REQUEST", "Die Default Domain Policy bleibt (Werte mit gpo_set aendern)")
+    end
+    for i, g in ipairs(db.gpos) do
+      if g.id == gid then
+        table.remove(db.gpos, i)
+        speichereDb()
+        return proto.okResp(id)
+      end
+    end
+    return proto.errResp(id, "ERR_NOT_FOUND", "GPO unbekannt")
   end
 
   return proto.errResp(id, "ERR_BAD_REQUEST", "Unbekannte Operation: " .. tostring(op))
