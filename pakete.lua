@@ -91,6 +91,10 @@ return {
     text = "Mailserver",
     dateien = { "mailserver.lua" }, braucht = { "netz-basis" },
   },
+  radio = {
+    text = "Radio (Sender, Empfaenger, Durchsagen)", geraet = "computer",
+    dateien = { "radio.lua", "radio_kern.lua" }, braucht = { "netz-basis" },
+  },
 
   -- Enterprise-Infrastruktur (Bibliotheken, Clients, Server)
   ["ent-krypto"] = {

@@ -138,6 +138,7 @@ local function programmListe()
     { "ad_admin.lua", "AD-Admin", colors.red },
     { "netzwerk.lua", "Netzwerk", colors.green },
     { "netzassistent.lua", "Netz-Assistent", colors.lime },
+    { "radio.lua", "Radio", colors.pink },
   }
   for _, b in ipairs(bekannt) do
     local pfad = findeApp(b[1])
