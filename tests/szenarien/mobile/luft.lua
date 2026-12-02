@@ -13,8 +13,13 @@
 --   { kabel = frame }                    Frame am Kabel einspeisen
 --   { frage = "gesehen", text = "..." }  Text in einem Frame in der Luft?
 --   { frage = "zaehle", seit = nr, wo = "luft"|"kabel", quelle = "ap_a",
---     an = .., von = .., typ = .., mac = .., grund = .. }
+--     an = .., von = .., typ = .., mac = .., grund = .., proto = "tcp",
+--     port = Zielport (TCP/UDP), op = .. (ARP) }
 --                                        Anzahl passender Frames seit nr
+--   { faelschen = true }                 Angreifer in der Luft: kippt in der
+--                                        naechsten TLS-Antwort an den Pocket
+--                                        ein Zeichen einer Unterschrift (sig)
+--   { frage = "gefaelscht" }             wie oft das geschehen ist
 local T = require("t")
 local REICHWEITE = 64
 local teilnehmer = {
@@ -41,16 +46,34 @@ local function inReichweite(a, b)
 end
 
 local mitschnitt, nr = {}, 0
-local FELDER = { "wo", "quelle", "an", "von", "typ", "mac", "grund" }
+local FELDER = { "wo", "quelle", "an", "von", "typ", "mac", "grund", "proto", "port", "op" }
 
 local function merke(wo, quelle, msg)
   nr = nr + 1
   if #mitschnitt >= 8000 then table.remove(mitschnitt, 1) end
   local m = type(msg) == "table" and msg or {}
+  local d = type(m.daten) == "table" and m.daten or {}      -- IP-Paket oder ARP
+  local s = type(d.daten) == "table" and d.daten or {}      -- TCP/UDP
   mitschnitt[#mitschnitt + 1] = {
     nr = nr, wo = wo, quelle = quelle, an = m.an, von = m.von, typ = m.typ, mac = m.mac, grund = m.grund,
+    proto = d.proto, port = s.zport, op = d.op,
     text = wo == "luft" and textutils.serialize(msg) or nil,
   }
+end
+
+-- Angreifer in der Luft: einmal ein Hex-Zeichen hinter sig= kippen (TLS-
+-- Antwort des Servers mit Zertifikat und Unterschrift)
+local faelschen, gefaelscht = false, 0
+local function faelsche(msg)
+  local p = type(msg) == "table" and msg.typ == "ip" and type(msg.daten) == "table" and msg.daten
+  local s = p and p.proto == "tcp" and type(p.daten) == "table" and p.daten
+  local d = s and type(s.daten) == "string" and s.daten
+  local i = d and select(3, d:find('sig%s*=%s*"()%x'))
+  if not i then return end
+  local c = d:sub(i, i)
+  s.daten = d:sub(1, i - 1) .. (c == "0" and "1" or "0") .. d:sub(i + 1)
+  faelschen = false
+  gefaelscht = gefaelscht + 1
 end
 
 local function zaehle(f)
@@ -71,6 +94,7 @@ while true do
   local _, seite, kanal, antwort, msg = os.pullEvent("modem_message")
   local von = teilnehmer[seite]
   if von and kanal == 6500 then
+    if faelschen and seite ~= "pocket" then faelsche(msg) end
     merke("luft", seite, msg)
     for name, t in pairs(teilnehmer) do
       if name ~= seite and inReichweite(von, t) then
@@ -83,6 +107,7 @@ while true do
     if type(msg.pos) == "table" then teilnehmer.pocket.pos = msg.pos end
     if msg.ender ~= nil then teilnehmer.pocket.ender = msg.ender == true end
     if type(msg.kabel) == "table" then peripheral.call("kabel", "transmit", 6500, 6500, msg.kabel) end
+    if msg.faelschen ~= nil then faelschen = msg.faelschen == true end
     local r = { id = msg.id, ok = true, nr = nr }
     if msg.frage == "gesehen" and type(msg.text) == "string" then
       r.gesehen = false
@@ -91,6 +116,8 @@ while true do
       end
     elseif msg.frage == "zaehle" then
       r.anzahl = zaehle(msg)
+    elseif msg.frage == "gefaelscht" then
+      r.gefaelscht = gefaelscht
     end
     peripheral.call("pocket", "transmit", 6599, 6599, r)
   end

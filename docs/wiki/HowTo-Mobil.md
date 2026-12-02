@@ -11,6 +11,7 @@ zum nächsten Funk-Zugangspunkt und holt sich dort eine neue Adresse.
 |---|---|
 | **Funk-Zugangspunkt** je Standort | Computer mit **Kabelmodem** ins Haus-Netz und **Funk- oder Endermodem** für die Pocket-Computer. Programm `zugangspunkt` |
 | **DHCP-Server** im Haus-Netz | verteilt die Adressen, auch an Pocket-Computer ([Erster Standort](HowTo-Erster-Standort)) |
+| **TLS** für die Dienste | **Pflicht** für Pocket-Computer: Server mit Zertifikat, auf dem Pocket der CA-Schlüssel `/etc/tls_ca.pub` ([TLS einrichten](HowTo-Enterprise)) |
 | **Pocket-Computer** (am besten erweitert: Farbe und Antippen) | mit Funk- oder Endermodem, Paket `mobil` |
 
 Der Zugangspunkt braucht selbst keine Adresse – er reicht nur weiter, wie ein
@@ -47,7 +48,8 @@ WLAN-Access-Point.
    ```
 
 Der Bildschirm zeigt angemeldete Pocket-Computer und die weitergereichten
-Frames. Die Seiten der Modems findet er selbst; wer will, trägt sie in
+Frames, dazu „Nur TLS – Klartext verworfen“ (siehe [Sicherheit](#sicherheit-funk-kann-man-mithören)).
+Die Seiten der Modems findet er selbst; wer will, trägt sie in
 `/etc/zugangspunkt.cfg` ein (`kabel = "bottom"`, `funk = "top"`).
 
 ## Pocket-Computer einrichten
@@ -56,7 +58,23 @@ Frames. Die Seiten der Modems findet er selbst; wer will, trägt sie in
    kombinieren).
 2. `/Apps/update` → Paket **mobil** (bringt Netzwerk, Anmeldung,
    Netzlaufwerke und KI-Client mit).
-3. `mobil` starten. Die Startseite zeigt Netz, Adresse und Konto:
+3. **CA-Schlüssel eintragen** (ohne ihn verbindet sich der Pocket-Computer
+   mit keinem Dienst):
+   - Am CA-Computer den Schlüssel anzeigen – 64 Zeichen aus 0–9 und a–f:
+     ```
+     tls_ca zeigen
+     ```
+     (Auf jedem anderen Computer mit TLS steht derselbe Schlüssel in
+     `/etc/tls_ca.pub`.)
+   - Auf dem Pocket-Computer die Datei anlegen, den Schlüssel abtippen und
+     speichern (Strg → Save):
+     ```
+     edit /etc/tls_ca.pub
+     ```
+   - Vertippt? Fehlt ein Zeichen, meldet die Startseite „tls_ca.pub
+     ungueltig“. Ist eins falsch, scheitert die Anmeldung mit „Zertifikat
+     nicht von der CA“ – dann Zeichen für Zeichen vergleichen.
+4. `mobil` starten. Die Startseite zeigt Netz, Adresse und Konto:
 
 | Taste | |
 |---|---|
@@ -87,18 +105,34 @@ Endermodem einsetzen.
 Jeder mit einem Funkmodem in Reichweite – mit Endermodem überall – kann den
 Verkehr mitlesen und sich ohne Schlüssel auch selbst beim Zugangspunkt
 anmelden (das Funknetz ist dann offen wie ein offenes WLAN; die Dienste
-schützen sich über die AD-Anmeldung). Das Passwort selbst wird nie übertragen
-(die Anmeldung arbeitet mit Challenge und Antwort), **Sitzungs-Token und
-Dateiinhalte aber schon**. Deshalb für die Enterprise-Dienste unbedingt
-[TLS einschalten](HowTo-Enterprise) und die Datei `/etc/tls_ca.pub` auch auf
-den Pocket-Computer legen – fehlt sie, warnt die Startseite „Ohne TLS: Funk
-mithoerbar“. Der Test `mobile` prüft beides: kein Passwort in der Luft, ohne
-TLS aber Token und Dateiinhalt lesbar.
+schützen sich über die AD-Anmeldung). Ohne Verschlüsselung lägen
+Sitzungs-Token und Dateiinhalte offen in der Luft. Deshalb ist **TLS für
+Pocket-Computer Pflicht**:
+
+- Ohne `/etc/tls_ca.pub` verbindet sich der Pocket-Computer mit keinem
+  Dienst – auch nicht im Klartext. Die Startseite zeigt rot „TLS fehlt:
+  tls_ca.pub“, Anmelden, Dateien und KI sagen, was fehlt und wie du den
+  Schlüssel bekommst ([oben](#pocket-computer-einrichten)).
+- Die Server brauchen ein Zertifikat deiner CA ([TLS
+  einrichten](HowTo-Enterprise)). Ein Server mit fremdem oder gefälschtem
+  Zertifikat wird abgelehnt.
+- In die Luft gehen nur Adressauflösung (ARP), ping, DNS, DHCP und
+  TLS-Verbindungen. Will ein Programm ohne TLS senden (etwa Browser oder Mail
+  gegen einen Server ohne TLS), bleiben die Daten auf dem Pocket-Computer –
+  unten auf der Startseite steht dann „Klartext gesperrt: nur TLS“.
+- Der Zugangspunkt prüft dasselbe in beide Richtungen: Klartext von einem
+  Pocket-Computer ins Haus-Netz und von einem Server an einen
+  Pocket-Computer reicht er nicht weiter.
+
+Der Test `mobile` prüft das: ohne CA-Datei keine Verbindung, fremde CA und
+eine in der Luft gefälschte Unterschrift werden abgelehnt, mit TLS sind
+Passwort, Token und Dateiinhalt nicht mitzulesen, Klartext kommt weder vom
+Pocket-Computer noch durch den Zugangspunkt.
 
 - Der Zugangspunkt reicht nur Frames angemeldeter Pocket-Computer weiter und
   nimmt keine Computer-ID an, die schon am Kabel sendet – so kann sich niemand
   per Funk als Server ausgeben und dessen Verkehr abgreifen.
-- **Schlüssel (optional):** `schluessel = "…"` in `/etc/zugangspunkt.cfg` und derselbe in `/etc/mobil.cfg` (oder je Zugangspunkt `schluessel = { ["Halle"] = "…" }`, danach `mobil` neu starten) – dann kommt nur rein, wer ihn kennt; mitlesen kann man trotzdem.
+- **Schlüssel (optional):** `schluessel = "…"` in `/etc/zugangspunkt.cfg` und derselbe in `/etc/mobil.cfg` (oder je Zugangspunkt `schluessel = { ["Halle"] = "…" }`, danach `mobil` neu starten) – dann kommt nur rein, wer ihn kennt; mithören kann man trotzdem, lesbar ist dank TLS aber nichts.
 
 ## Fehlersuche
 
@@ -108,4 +142,8 @@ TLS aber Token und Dateiinhalt lesbar.
 | kein Empfang | kein Zugangspunkt in Reichweite (läuft `zugangspunkt`? Funkmodem am Zugangspunkt?) |
 | keine Adresse | Zugangspunkt hörbar, aber kein DHCP-Server in seinem Haus-Netz (Kabelmodem am richtigen Kabel?) |
 | Schluessel fehlt / abgelehnt | Zugangspunkt mit Schlüssel: in `/etc/mobil.cfg` fehlt er oder ist falsch (Grund steht unten auf der Startseite) |
+| TLS fehlt: tls_ca.pub | CA-Schlüssel fehlt – eintragen wie unter [Pocket-Computer einrichten](#pocket-computer-einrichten) |
+| tls_ca.pub ungueltig | die Datei enthält nicht genau die 64 Zeichen des Schlüssels (vertippt, Zeichen fehlt) |
+| Anmelden: „TLS: Zertifikat nicht von der CA“ | Schlüssel stammt von einer anderen CA oder ist vertippt – oder jemand in Funkreichweite fälscht Antworten |
+| „Klartext gesperrt: nur TLS“ | ein Programm wollte ohne TLS senden; der Funk-Filter hat es aufgehalten |
 | Anmelden: „Name unbekannt“ | DNS-Server kennt den DC nicht – DC nach dem DNS-Server neu starten |

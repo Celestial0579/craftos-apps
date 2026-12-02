@@ -6,6 +6,9 @@
 -- Danach Endermodem (ueberall Empfang). Server: DNS, DC, SMB, AI in der
 -- Zentrale (10.0.0.0/24; die Zugangspunkte Zentrale und Halle haengen am
 -- selben Kabel), der Aussenposten (10.1.0.0/24) haengt am Router.
+-- TLS ist Pflicht: DC, SMB und AI sprechen nur TLS (Test-CA aus
+-- tests/lib/testca.lua). Der Pocket kennt die CA anfangs nicht; der Test
+-- traegt erst eine fremde, dann die richtige ein (wie ein Spieler mit edit).
 local T = require("t")
 local DC = 2                       -- Computer-ID = MAC des DC (tests/run.py)
 local MAC = os.getComputerID()
@@ -91,6 +94,16 @@ local function zaehle(filter)                 -- -1: Luft antwortet nicht
   return r and r.anzahl or -1
 end
 local function amKabel(frame) return luft({ kabel = frame }) ~= nil end
+local function gefaelscht()
+  local r = luft({ frage = "gefaelscht" })
+  return r and r.gefaelscht or -1
+end
+
+-- Pruef-Frame: ARP (kommt durch den TLS-Filter), op = "pruef" macht ihn im
+-- Mitschnitt kenntlich und laesst ihn bei allen Empfaengern folgenlos
+local function arp(von, an, ap)
+  return { cceth = 1, von = von, an = an, typ = "arp", ap = ap, daten = { op = "pruef" } }
+end
 
 -- Wie ein fremder Computer in der Funkzelle senden, Antwort des Zugangspunkts
 local function funkRoh(msg)
@@ -166,6 +179,32 @@ local function kiFragen()
   return fehler
 end
 
+-- Menuepunkt 1: anmelden; liefert angemeldet?, Meldung danach
+local function anmelden(benutzer, passwort)
+  local A = oberflaeche()
+  A.meldung = nil
+  zeichen("1"); warte(0.5)
+  tippe(benutzer); warte(0.5)
+  tippe(passwort)
+  warteBis(function() return A.meldung ~= nil end, 40)
+  local meldung = A.meldung
+  taste(keys.enter)
+  warteBis(amStart, 10)
+  return sitzung() ~= nil, meldung
+end
+
+-- Menuepunkt 1/2/3 ohne gueltigen CA-Schluessel: Seite "TLS fehlt"
+local function gesperrt(punkt)
+  local A = oberflaeche()
+  A.meldung = nil
+  zeichen(punkt)
+  warteBis(function() return A.meldung ~= nil end, 5)
+  local meldung = A.meldung
+  taste(keys.backspace)
+  warteBis(amStart, 5)
+  return tostring(meldung)
+end
+
 -- /etc/mobil.cfg aendern wie ein Spieler mit "edit" und mobil Bescheid geben
 local function mobilCfg(feld, wert)
   local cfg = _G.__mobilnetz.ladeCfg()
@@ -183,8 +222,9 @@ parallel.waitForAny(function()
 end, function()
   T.lauf(function()
     T.check("mobil startet", warteBis(function() return _G.__mobilnetz ~= nil and _G.__mobil ~= nil end, 10))
-    T.check("Startseite warnt ohne /etc/tls_ca.pub (kein TLS)",
-      warteBis(function() return oberflaeche().tlsWarnung == true end, 5))
+    T.check("Startseite: TLS fehlt ohne /etc/tls_ca.pub",
+      warteBis(function() return oberflaeche().tlsFehlt == "TLS fehlt: tls_ca.pub" end, 5),
+      oberflaeche().tlsFehlt)
 
     -- ===== Auswahl des Zugangspunkts (ohne Netz) =====
     local w = _G.__mobilnetz.waehle
@@ -202,6 +242,43 @@ end, function()
     T.check("Wahl: Gleichstand -> kleinste ID, unbekannter Abstand hinten",
       w({ [5] = { zuletzt = 99 }, [4] = { zuletzt = 99, abstand = 0 }, [3] = { zuletzt = 99, abstand = 0 } }, nil, 100) == 3)
 
+    -- ===== TLS-Filter (tlsfilter.lua) ohne Netz =====
+    local tf = require("tlsfilter")
+    local f = tf.neu()
+    local function seg(q, qp, z, zp, daten, extra)
+      local sg = { qport = qp, zport = zp, seq = 1, ack = 1, daten = daten }
+      for k, v in pairs(extra or {}) do sg[k] = v end
+      return { cceth = 1, von = 1, an = 2, typ = "ip",
+               daten = { quelle = q, ziel = z, proto = "tcp", ttl = 64, daten = sg } }
+    end
+    local function udp(zp)
+      return { cceth = 1, typ = "ip", daten = { quelle = 1, ziel = 2, proto = "udp", daten = { qport = 4000, zport = zp } } }
+    end
+    T.check("Filter: ARP und ping durch", f.pruefe(arp(1, 2)) == true
+      and f.pruefe({ cceth = 1, typ = "ip", daten = { proto = "icmp", daten = { typ = "echo", id = 1 } } }) == true)
+    T.check("Filter: unbekannter Frame-Typ verworfen", f.pruefe({ cceth = 1, typ = "pruef" }) == false)
+    T.check("Filter: DNS und DHCP durch, anderes UDP verworfen",
+      f.pruefe(udp(53)) and f.pruefe(udp(67)) and f.pruefe(udp(68)) and f.pruefe(udp(5000)) == false)
+    T.check("Filter: TCP-Aufbau ohne Daten durch", f.pruefe(seg(1, 4000, 2, 389, nil, { syn = true, ack = false })))
+    T.check("Filter: TLS-Handshake, Antwort und Datensaetze durch",
+      f.pruefe(seg(1, 4000, 2, 389, '{pub="ab",rand="cd",v="cctls1",}\n'))
+      and f.pruefe(seg(2, 389, 1, 4000, '{sig="00",v="cctls1",zert={namen={"x",},},}\n'))
+      and f.pruefe(seg(1, 4000, 2, 389, "0a1b2c3d\n")))
+    T.check("Filter: Klartext gesperrt, auch die Antwort darauf",
+      f.pruefe(seg(1, 4001, 2, 389, '{"op":"auth_challenge"}\n')) == false
+      and f.pruefe(seg(2, 389, 1, 4001, '{"ok":true}\n')) == false)
+    T.check("Filter: neue Verbindung (SYN) wird neu eingestuft",
+      f.pruefe(seg(1, 4001, 2, 389, nil, { syn = true, ack = false }))
+      and f.pruefe(seg(1, 4001, 2, 389, '{pub="ab",v="cctls1",}\n')))
+    T.check("Filter: mitten in einer Verbindung (nach Wechsel) nur Hex durch",
+      f.pruefe(seg(1, 4002, 2, 445, "0a1b2c3d\n")) and f.pruefe(seg(1, 4003, 2, 445, "GET /\n")) == false)
+    local max = tf.MAX
+    tf.MAX = 3
+    local g = tf.neu()
+    for i = 1, 5 do g.pruefe(seg(1, 5000 + i, 2, 80, "x")) end
+    tf.MAX = max
+    T.check("Filter: merkt sich hoechstens MAX Verbindungen", g.anzahl == 3, g.anzahl)
+
     -- ===== Zentrale: nur ein Zugangspunkt in Reichweite =====
     T.check("Luft antwortet", warteBis(function() return gehe(0) end, 30))
     T.check("Verbunden mit Zentrale", warteBis(verbundenMit("Zentrale"), 60), netz().meldung)
@@ -216,16 +293,55 @@ end, function()
     warteBis(function() return ip.aufloesen("_smb._tcp.ad.local", "SRV") ~= nil end, 30)
     warteBis(function() return ip.aufloesen("_ai._tcp.ad.local", "SRV") ~= nil end, 30)
 
-    -- ===== Anmelden ueber die Oberflaeche =====
+    -- ===== TLS-Pflicht: ohne CA-Datei keine Verbindung =====
     local A = oberflaeche()
-    zeichen("1"); warte(0.5)
-    tippe("alice"); warte(0.5)
-    tippe("alicepw")
-    T.check("Anmelden am Pocket", warteBis(function() return sitzung() ~= nil end, 20)
-      and sitzung().user.uid == "alice", A.meldung)
-    warteBis(function() return A.meldung == "Angemeldet: alice" end, 5)
-    taste(keys.enter)
-    T.check("Zurueck auf der Startseite", warteBis(amStart, 10))
+    local proto = require("ent_proto")
+    local text = gesperrt("1")
+    T.check("Ohne CA: Anmelden sagt, was fehlt und wie man es bekommt",
+      text:find("/etc/tls_ca.pub", 1, true) ~= nil and text:find("tls_ca zeigen", 1, true) ~= nil, text)
+    T.check("Ohne CA: nicht angemeldet, zurueck auf der Startseite", sitzung() == nil and amStart())
+    text = gesperrt("2")
+    T.check("Ohne CA: Dateien gesperrt", text:find("tls_ca.pub", 1, true) ~= nil, text)
+    text = gesperrt("3")
+    T.check("Ohne CA: KI gesperrt", text:find("tls_ca.pub", 1, true) ~= nil, text)
+    local s0, e0 = proto.verbinde(ip, "10.0.0.10", 389, 3)
+    T.check("Ohne CA: ent_proto.verbinde lehnt ab, kein Klartext", s0 == nil
+      and tostring(e0):find("tls_ca.pub", 1, true) ~= nil, e0)
+
+    -- Klartext an ent_proto vorbei (wie ein altes Programm): Aufbau ja, Daten
+    -- bleiben auf dem Pocket
+    local k0 = netz().klartext or 0
+    local roh = ip.tcpVerbinde("10.0.0.10", 389, 8)
+    T.check("Klartext-Probe: TCP-Aufbau ohne Daten geht durch", roh ~= nil)
+    if roh then roh:senden("KLARTEXT-PROBE\n") end
+    warteBis(function() return (netz().klartext or 0) > k0 end, 5)
+    T.check("Funk-Filter: Klartext bleibt auf dem Pocket", (netz().klartext or 0) > k0
+      and gesehen("KLARTEXT-PROBE") == false, netz().klartext)
+    T.check("Funk-Filter: Startseite meldet gesperrten Klartext",
+      tostring(netz().meldung):find("Klartext", 1, true) ~= nil, netz().meldung)
+
+    -- ===== Falsche CA: die Zertifikate der Server passen nicht =====
+    local ca = require("testca")
+    T.datei("/etc/tls_ca.pub", ca.fremd() .. "\n")
+    T.check("Falsche CA: Datei gueltig, Startseite ohne TLS-Hinweis",
+      warteBis(function() return A.tlsFehlt == nil end, 5), A.tlsFehlt)
+    local ok1, m1 = anmelden("alice", "alicepw")
+    T.check("Falsche CA: Anmeldung abgelehnt", not ok1
+      and tostring(m1):find("nicht von der CA", 1, true) ~= nil, m1)
+
+    -- ===== Richtige CA, aber ein Angreifer in der Luft faelscht die Unterschrift =====
+    ca.vertrauen()
+    luft({ faelschen = true })
+    local ok2, m2 = anmelden("alice", "alicepw")
+    luft({ faelschen = false })
+    T.check("Gefaelschte Unterschrift: Anmeldung abgelehnt", not ok2
+      and tostring(m2):find("TLS", 1, true) ~= nil, m2)
+    T.check("Gefaelschte Unterschrift: Angreifer hat genau einmal gefaelscht", gefaelscht() == 1, gefaelscht())
+
+    -- ===== Anmelden ueber die Oberflaeche (richtige CA: TLS) =====
+    local ok3, m3 = anmelden("alice", "alicepw")
+    T.check("Anmelden am Pocket", ok3 and sitzung().user.uid == "alice", m3)
+    T.check("Zurueck auf der Startseite", amStart())
     local token = sitzung() and sitzung().token
 
     local inhalt, ferr = dateiLesen()
@@ -235,10 +351,12 @@ end, function()
 
     -- ===== Mithoeren in der Luft =====
     T.check("Funk: Passwort nie im Klartext", gesehen("alicepw") == false)
-    -- SMB kodiert Dateiinhalte nur (Base64), verschluesselt sie nicht
+    -- SMB kodiert Dateiinhalte nur (Base64); hier liegt TLS darueber
     local b64 = require("ent_krypto").b64Encode("Hallo aus dem Netzlaufwerk")
-    T.check("Funk ohne TLS: Dateiinhalt mitlesbar (Gegenprobe)", gesehen(b64) == true)
-    T.check("Funk ohne TLS: Token mitlesbar (TLS empfohlen)", token ~= nil and gesehen(token) == true)
+    T.check("Funk mit TLS: Dateiinhalt nicht mitlesbar", gesehen(b64) == false
+      and gesehen("Hallo aus dem Netzlaufwerk") == false)
+    T.check("Funk mit TLS: Token nicht mitlesbar", token ~= nil and gesehen(token) == false)
+    T.check("Funk: Gegenprobe Mitschnitt sieht TCP-Daten (TLS-Handshake)", gesehen("cctls1") == true)
 
     -- ===== Port-Sicherheit am Zugangspunkt (wie ein Fremder in der Funkzelle) =====
     local apA = netz().ap
@@ -247,23 +365,23 @@ end, function()
     T.check("Port-Sicherheit: Anmeldung mit der MAC des DC abgelehnt",
       r ~= nil and r.typ == "abgelehnt" and r.grund == "kabel", zeige(r))
     local m = marke()
-    amKabel({ cceth = 1, von = 98, an = DC, typ = "pruef" })
-    amKabel({ cceth = 1, von = 98, an = MAC, typ = "pruef" })
+    amKabel(arp(98, DC))
+    amKabel(arp(98, MAC))
     warte(1)
     T.check("Port-Sicherheit: Frames an den DC nicht in der Luft",
       zaehle({ wo = "luft", quelle = "ap_a", an = DC, seit = m }) == 0)
     T.check("Port-Sicherheit: Gegenprobe Frame an den Pocket in der Luft",
-      zaehle({ wo = "luft", quelle = "ap_a", an = MAC, typ = "pruef", seit = m }) >= 1)
+      zaehle({ wo = "luft", quelle = "ap_a", an = MAC, op = "pruef", seit = m }) >= 1)
 
     m = marke()
-    funkRoh({ cceth = 1, von = 77, an = "*", typ = "pruef", ap = apA })
-    funkRoh({ cceth = 1, von = MAC, an = "*", typ = "pruef", ap = apA })
+    funkRoh(arp(77, "*", apA))
+    funkRoh(arp(MAC, "*", apA))
     warte(1)
     T.check("Port-Sicherheit: Frame ohne Anmeldung nicht am Kabel",
       zaehle({ wo = "kabel", von = 77, seit = m }) == 0)
     T.check("Port-Sicherheit: Gegenprobe Frame des Pocket am Kabel",
-      zaehle({ wo = "kabel", von = MAC, typ = "pruef", seit = m }) >= 1)
-    amKabel({ cceth = 1, von = 98, an = 77, typ = "pruef" })
+      zaehle({ wo = "kabel", von = MAC, op = "pruef", seit = m }) >= 1)
+    amKabel(arp(98, 77))
     warte(1)
     T.check("Port-Sicherheit: MAC nur durch Anmeldung bekannt",
       zaehle({ wo = "luft", quelle = "ap_a", an = 77, seit = m }) == 0)
@@ -272,14 +390,48 @@ end, function()
     r = antwortVon(apA, 88)
     T.check("Offener Zugangspunkt nimmt eine neue MAC an", r ~= nil and r.typ == "angenommen", zeige(r))
     m = marke()
-    amKabel({ cceth = 1, von = 88, an = 98, typ = "pruef" })
+    amKabel(arp(88, 98))
     r = antwortVon(apA, 88)
     T.check("Port-Sicherheit: MAC sendet am Kabel -> Anmeldung entfernt",
       r ~= nil and r.typ == "abgelehnt" and r.grund == "kabel", zeige(r))
-    amKabel({ cceth = 1, von = 98, an = 88, typ = "pruef" })
+    amKabel(arp(98, 88))
     warte(1)
     T.check("Port-Sicherheit: danach keine Frames an sie in der Luft",
       zaehle({ wo = "luft", quelle = "ap_a", an = 88, seit = m }) == 0)
+
+    -- ===== TLS-Pflicht am Zugangspunkt (fremder Pocket mit altem Programm) =====
+    funkRoh({ ccfunk = 1, typ = "anmelden", ap = apA, mac = 55 })
+    r = antwortVon(apA, 55)
+    T.check("Nur TLS: fremder Pocket (MAC 55) angemeldet", r ~= nil and r.typ == "angenommen", zeige(r))
+    local function tcp(von, an, ziel, zport, daten, ap)
+      return { cceth = 1, von = von, an = an, typ = "ip", ap = ap,
+               daten = { quelle = ip.ipZahl("10.0.0.252"), ziel = ip.ipZahl(ziel), proto = "tcp", ttl = 64,
+                         daten = { qport = 4100, zport = zport, seq = 1, ack = 1, daten = daten } } }
+    end
+    m = marke()
+    funkRoh(tcp(55, 97, "10.0.0.250", 4711, "GET /geheim\n", apA))
+    funkRoh(tcp(55, 97, "10.0.0.250", 4712, '{pub="00",rand="00",v="cctls1",}\n', apA))
+    funkRoh({ cceth = 1, von = 55, an = 97, typ = "ip", ap = apA,
+              daten = { quelle = ip.ipZahl("10.0.0.252"), ziel = ip.ipZahl("10.0.0.250"), proto = "udp", ttl = 64,
+                        daten = { qport = 4100, zport = 4713, daten = "x" } } })
+    funkRoh({ cceth = 1, von = 55, an = 97, typ = "pruef", ap = apA })
+    warte(1)
+    T.check("Nur TLS: Klartext vom Pocket nicht am Kabel",
+      zaehle({ wo = "kabel", von = 55, port = 4711, seit = m }) == 0)
+    T.check("Nur TLS: UDP ausser DNS/DHCP nicht am Kabel",
+      zaehle({ wo = "kabel", von = 55, port = 4713, seit = m }) == 0)
+    T.check("Nur TLS: unbekannter Frame-Typ nicht am Kabel",
+      zaehle({ wo = "kabel", von = 55, typ = "pruef", seit = m }) == 0)
+    T.check("Nur TLS: Gegenprobe TLS-Handshake am Kabel",
+      zaehle({ wo = "kabel", von = 55, port = 4712, seit = m }) >= 1)
+    m = marke()
+    amKabel(tcp(98, MAC, "10.0.0.251", 4714, '{"token":"abc"}\n'))
+    amKabel(tcp(98, MAC, "10.0.0.251", 4715, "0a1b2c3d\n"))
+    warte(1)
+    T.check("Nur TLS: Klartext an den Pocket nicht in der Luft",
+      zaehle({ wo = "luft", quelle = "ap_a", an = MAC, port = 4714, seit = m }) == 0)
+    T.check("Nur TLS: Gegenprobe TLS-Datensatz an den Pocket in der Luft",
+      zaehle({ wo = "luft", quelle = "ap_a", an = MAC, port = 4715, seit = m }) >= 1)
 
     -- ===== Halle: Zugangspunkt mit Schluessel, Kabel der Zentrale =====
     gehe(-80)
@@ -383,9 +535,17 @@ end, function()
     warteBis(amStart, 5)
     T.check("Automatisch: Vorgabe geloescht", _G.__mobilnetz.ladeCfg().bevorzugt == nil)
 
-    -- ===== TLS-Warnung haengt an /etc/tls_ca.pub =====
+    -- ===== CA-Datei weg oder kaputt: sofort wieder gesperrt =====
+    fs.delete("/etc/tls_ca.pub")
+    T.check("CA-Datei geloescht: Startseite zeigt TLS fehlt",
+      warteBis(function() return A.tlsFehlt == "TLS fehlt: tls_ca.pub" end, 5), A.tlsFehlt)
+    text = gesperrt("3")
+    T.check("CA-Datei geloescht: KI gesperrt mit Hinweis", text:find("tls_ca.pub", 1, true) ~= nil, text)
     T.datei("/etc/tls_ca.pub", "nur fuer den Test")
-    T.check("Mit /etc/tls_ca.pub keine TLS-Warnung", warteBis(function() return A.tlsWarnung == false end, 5))
+    T.check("Kaputte CA-Datei: Startseite meldet sie",
+      warteBis(function() return A.tlsFehlt == "tls_ca.pub ungueltig" end, 5), A.tlsFehlt)
+    local s1, e1 = proto.verbinde(ip, "10.0.0.10", 389, 3)
+    T.check("Kaputte CA-Datei: keine Verbindung", s1 == nil and tostring(e1):find("CA", 1, true) ~= nil, e1)
     fs.delete("/etc/tls_ca.pub")
 
     -- ===== Beenden =====

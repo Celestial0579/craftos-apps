@@ -72,11 +72,16 @@ return {
   mobil = {
     text = "Mobil (Funknetz, Anmeldung, Dateien, KI)", geraet = "pocket",
     dateien = { "mobil.lua", "mobilnetz.lua" },
-    braucht = { "netz-basis", "ad-basis", "smb-client", "ai-client" },
+    braucht = { "netz-basis", "ad-basis", "smb-client", "ai-client", "funk-tls" },
   },
   zugangspunkt = {
     text = "Funk-Zugangspunkt fuer Pocket-Computer",
-    dateien = { "zugangspunkt.lua" }, braucht = { "ent-krypto" },   -- fuer den optionalen Schluessel
+    dateien = { "zugangspunkt.lua" },
+    braucht = { "ent-krypto", "funk-tls" },   -- ent-krypto fuer den optionalen Schluessel
+  },
+  ["funk-tls"] = {
+    text = "Ueber Funk nur TLS (Filter fuer Pocket und Zugangspunkt)", intern = true,
+    dateien = { "tlsfilter.lua" },
   },
 
   -- Internet

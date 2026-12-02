@@ -52,7 +52,7 @@ Fenster der Turtle bzw. des Computers ziehen.
 | `desktop.lua` | Erweiterter Computer | `desktop`, `desktop monitor` |
 | `energie.lua` | Computer | `energie` – Energie-Monitor: Speicher, Energy Detector, Energy Meter |
 | `lager.lua` | Computer | `lager` – Lager-Terminal für ME/RS Bridge: suchen, auslagern, herstellen |
-| `mobil.lua` | Pocket-Computer (Funk-/Endermodem) | `mobil` – Funknetz mit Roaming, Anmeldung, Dateien, KI |
+| `mobil.lua` | Pocket-Computer (Funk-/Endermodem) | `mobil` – Funknetz mit Roaming, Anmeldung, Dateien, KI; nur mit TLS (`/etc/tls_ca.pub`) |
 
 `desktop.lua` ist eine Fensteroberfläche mit Maus: Fenster verschieben,
 Größe ändern, minimieren/maximieren, Taskleiste mit Uhr, Startmenü (Klick
@@ -89,7 +89,8 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `browser.lua` | Webbrowser | `browser [adresse]` |
 | `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
 | `mail.lua` | Mailprogramm | `mail` |
-| `zugangspunkt.lua` | Funk-Zugangspunkt für Pocket-Computer (Kabel- + Funk-/Endermodem) | `zugangspunkt [name]` |
+| `zugangspunkt.lua` | Funk-Zugangspunkt für Pocket-Computer (Kabel- + Funk-/Endermodem), reicht nur TLS weiter | `zugangspunkt [name]` |
+| `tlsfilter.lua` | Über Funk nur TLS, DNS, DHCP, ARP und ping (Pocket und Zugangspunkt) | `require("tlsfilter")` |
 | `netzassistent.lua` | Rolle wählen (Benutzer, DNS, DHCP, Web, Mail, Router), Konfiguration + Autostart schreiben, Verbindung testen | `netzassistent` |
 
 Am einfachsten richtet man jeden Computer mit `netzassistent` ein: er

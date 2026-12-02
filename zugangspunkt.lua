@@ -24,6 +24,10 @@
 --   - Optional ein Schluessel: dann meldet sich nur an, wer ihn kennt. Der
 --     Schluessel geht nie ueber Funk (Beweis per HMAC mit einer Zufallszahl
 --     aus der Bake). Mithoeren kann man trotzdem - dafuer TLS.
+--   - TLS ist fuer Pocket-Computer Pflicht: weitergereicht werden nur ARP,
+--     ping, DNS, DHCP und TLS-Verbindungen (tlsfilter.lua, derselbe Filter
+--     wie auf dem Pocket-Computer). Klartext - vom Pocket ins Haus-Netz oder
+--     von einem Server an einen Pocket - verwirft er, in beiden Richtungen.
 --
 -- Reichweite (CC: Tweaked): Funkmodem 64 Bloecke, in grosser Hoehe mehr.
 -- Endermodem: ueberall, auch in anderen Dimensionen. Weil Sender und
@@ -81,6 +85,15 @@ if schluessel then
   else printError("Schluessel gesetzt, aber ent_krypto fehlt (Paket ent-krypto) - niemand kommt rein.") end
 end
 
+-- TLS-Pflicht (tlsfilter.lua). Ohne Filter startet der Zugangspunkt nicht,
+-- sonst ginge Klartext in die Luft.
+local okFilter, tlsfilter = pcall(require, "tlsfilter")
+if not okFilter then
+  printError("tlsfilter.lua fehlt - /Apps/update ausfuehren (Paket zugangspunkt).")
+  return
+end
+local filter = tlsfilter.neu()
+
 -- Computer-ID aus einer Funknachricht: nur endliche Zahlen (NaN als
 -- Tabellenschluessel wuerde den Zugangspunkt abstuerzen lassen)
 local function istId(x)
@@ -105,7 +118,7 @@ end
 local kabel, funk
 local zugeordnet = {}    -- Computer-ID des Pocket -> Zeit der letzten Anmeldung
 local amKabel = {}       -- Computer-IDs, die am Kabel gesendet haben
-local stat = { hoch = 0, runter = 0, abgelehnt = 0, verworfen = 0 }
+local stat = { hoch = 0, runter = 0, abgelehnt = 0, verworfen = 0, klartext = 0 }
 local zufall, zufallVorher, zufallBis = nil, nil, 0
 
 local function oeffnen()
@@ -168,6 +181,13 @@ local function verwaltung(msg)
   end
 end
 
+-- Klartext verwerfen (TLS-Pflicht)
+local function nurTls(msg)
+  if filter.pruefe(msg) then return true end
+  stat.klartext = stat.klartext + 1
+  return false
+end
+
 -- Frame aus der Funkzelle: nur von hier angemeldeten Pocket-Computern
 local function vonFunk(msg)
   if type(msg) ~= "table" then return end
@@ -177,6 +197,7 @@ local function vonFunk(msg)
     stat.verworfen = stat.verworfen + 1
     return
   end
+  if not nurTls(msg) then return end
   msg.ap = nil           -- Kennzeichnung nur in der Funkzelle (keine Schleifen)
   msg.ueber = ID         -- fuer andere Zugangspunkte am selben Kabel: Funk, nicht Kabel
   stat.hoch = stat.hoch + 1
@@ -184,7 +205,7 @@ local function vonFunk(msg)
 end
 
 -- Frame aus dem Haus-Netz: Absender merken, dann Rundrufe und Frames an
--- angemeldete Pocket-Computer in die Funkzelle
+-- angemeldete Pocket-Computer in die Funkzelle (nur ohne Klartext)
 local function vonKabel(msg)
   if type(msg) ~= "table" or not msg.cceth or msg.ccfunk then return end
   local von = msg.von
@@ -201,7 +222,8 @@ local function vonKabel(msg)
     end
   end
   local an = msg.an
-  if (an == "*" and next(zugeordnet) ~= nil) or (an ~= "*" and an ~= nil and zugeordnet[an]) then
+  if ((an == "*" and next(zugeordnet) ~= nil) or (an ~= "*" and an ~= nil and zugeordnet[an]))
+    and nurTls(msg) then
     msg.ap, msg.ueber = nil, nil
     stat.runter = stat.runter + 1
     senden(funk, msg)
@@ -234,7 +256,8 @@ local function anzeigen()
   end
   zeile(y, "Frames hoch: " .. stat.hoch .. "  runter: " .. stat.runter)
   zeile(y + 1, "Abgelehnt: " .. stat.abgelehnt .. "  verworfen: " .. stat.verworfen)
-  zeile(y + 2, "Strg+T beendet")
+  zeile(y + 2, "Nur TLS - Klartext verworfen: " .. stat.klartext)
+  zeile(y + 3, "Strg+T beendet")
 end
 
 oeffnen()

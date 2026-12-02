@@ -60,7 +60,8 @@ SZENARIEN = {
     ],
     # Pocket-Computer mit Funkmodem: Zentrale (Server, Netz 0) und Aussenposten
     # (Netz 2) hinter einem Router, je ein Funk-Zugangspunkt, dazu "Halle" mit
-    # Schluessel am Kabel der Zentrale; Computer 0 bildet die Funkreichweite
+    # Schluessel am Kabel der Zentrale; DC, SMB und AI nur mit TLS (Test-CA,
+    # tests/lib/testca.lua). Computer 0 bildet die Funkreichweite
     # nach (Netze 31-34) und hoert am Kabel der Zentrale mit. Computer 0
     # startet erst nach allen anderen - der DNS-Server muss frueher laufen,
     # sonst fehlen die A-Records von DC und SMB (sie tragen sich nur beim
@@ -68,9 +69,9 @@ SZENARIEN = {
     "mobile": [
         (0, "szenarien/mobile/luft.lua"),
         (1, "szenarien/server/dns.lua"),
-        (2, "szenarien/server/dc.lua"),
-        (3, "szenarien/server/smb.lua"),
-        (4, "szenarien/server/ai.lua"),
+        (2, "szenarien/mobile/tls_dc.lua"),
+        (3, "szenarien/mobile/tls_smb.lua"),
+        (4, "szenarien/mobile/tls_ai.lua"),
         (5, "szenarien/mobile/router.lua"),
         (6, "szenarien/mobile/dhcp_a.lua"),
         (7, "szenarien/mobile/dhcp_b.lua"),
@@ -113,6 +114,11 @@ def bereite_vor(daten, rechner):
                 shutil.copy(f, ziel / "test" / "tls" / f.name)
         for lua in (TESTS / "lib").glob("*.lua"):
             shutil.copy(lua, ziel / "test" / lua.name)
+        # gemeinsame Server-Rollen, damit Szenarien sie umhuellen koennen
+        # (z. B. mobile: erst TLS einrichten, dann /test/server/dc.lua)
+        (ziel / "test" / "server").mkdir()
+        for lua in (TESTS / "szenarien" / "server").glob("*.lua"):
+            shutil.copy(lua, ziel / "test" / "server" / lua.name)
         shutil.copy(TESTS / rolle, ziel / "test" / "rolle.lua")
         andere = [i for i in ids if i != cid] if cid == 0 else []
         (ziel / "startup.lua").write_text(startup_lua(cid, andere), encoding="utf-8")

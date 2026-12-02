@@ -72,15 +72,44 @@ function P.resolveService(ip, srvName, fallbackHost, fallbackPort)
 end
 
 -- TLS benutzen, sobald dieser Computer der CA vertraut (/etc/tls_ca.pub).
--- Ohne Datei: Klartext wie bisher (Rueckwaertskompatibel, aber abhoerbar).
+-- Ohne Datei: Klartext wie bisher (Rueckwaertskompatibel, aber abhoerbar) -
+-- ausser auf Pocket-Computern, siehe P.tlsPflicht.
 function P.tlsAktiv()
   return fs.exists("/etc/tls_ca.pub")
+end
+
+-- Pocket-Computer funken, jeder in Reichweite hoert mit: dort ist TLS
+-- Pflicht, ohne CA-Datei gibt es keine Verbindung (kein Klartext als
+-- Ausweg). Dasselbe gilt im Funknetz von mobil (mobilnetz setzt
+-- ip.funknetz), auch auf einem normalen Computer mit Funkmodem.
+function P.tlsPflicht(ip)
+  return pocket ~= nil or (type(ip) == "table" and ip.funknetz == true)
+end
+
+P.TLS_HILFE = "Den Schluessel am CA-Computer mit 'tls_ca zeigen' ablesen "
+  .. "und hier mit 'edit /etc/tls_ca.pub' eintragen (64 Zeichen, Wiki: HowTo-Mobil)."
+
+-- nil, wenn TLS bereit ist. Sonst: was fehlt und wie man es bekommt, dazu
+-- eine Kurzfassung fuer kleine Bildschirme.
+function P.tlsFehlt()
+  if not P.tlsAktiv() then
+    return "TLS fehlt: Ohne /etc/tls_ca.pub (oeffentlicher Schluessel deiner CA) "
+      .. "verbindet sich dieser Computer mit keinem Dienst. " .. P.TLS_HILFE, "TLS fehlt: tls_ca.pub"
+  end
+  local ok, tls = pcall(require, "tls")
+  if not ok then return "TLS fehlt: tls.lua ist nicht installiert (/Apps/update).", "TLS fehlt: tls.lua" end
+  local pub, err = tls.caPub()
+  if not pub then
+    return "TLS: " .. tostring(err) .. " - die Datei muss genau den Schluessel enthalten. "
+      .. P.TLS_HILFE, "tls_ca.pub ungueltig"
+  end
 end
 
 function P.verbinde(ip, host, port, timeout)
   if P.tlsAktiv() then
     return require("tls").verbinde(ip, host, port, timeout or 8)
   end
+  if P.tlsPflicht(ip) then return nil, (P.tlsFehlt()) end
   return ip.tcpVerbinde(host, port, timeout or 8)
 end
 

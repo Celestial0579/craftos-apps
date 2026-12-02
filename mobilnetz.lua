@@ -29,8 +29,17 @@
 --
 -- Die AD-Anmeldung bleibt beim Wechsel erhalten (Token haengen nicht an der
 -- Adresse), Netzlaufwerke verbinden sich beim naechsten Zugriff neu.
+--
+-- TLS ist Pflicht: in die Luft gehen nur ARP, ping, DNS, DHCP und
+-- TLS-Verbindungen (tlsfilter.lua, derselbe Filter wie am Zugangspunkt).
+-- Klartext anderer Programme (browser, mail) bleibt auf dem Pocket-Computer;
+-- zustand.klartext zaehlt solche Frames. Ausserdem setzt mobilnetz
+-- ip.funknetz = true, damit ent_proto ohne CA-Datei gleich mit einer
+-- klaren Meldung ablehnt (ent_proto.tlsPflicht).
 -- Ereignis bei jeder Aenderung: "mobil_netz", phase, Zugangspunkt, Adresse.
 -- Nach dem Aendern von /etc/mobil.cfg: os.queueEvent("mobil_cfg").
+
+local tlsfilter = require("tlsfilter")
 
 local M = {}
 
@@ -45,7 +54,7 @@ M.CFG = "/etc/mobil.cfg"
 
 -- phase: kein_modem, suche, verbinde, verbunden, kein_netz, keine_adresse,
 --        schluessel (geschuetzt, kein Schluessel), abgelehnt
-M.zustand = { phase = "start", aps = {}, wechsel = 0, gesperrt = {} }
+M.zustand = { phase = "start", aps = {}, wechsel = 0, gesperrt = {}, klartext = 0 }
 
 local MAC = os.getComputerID()
 local cfg = {}
@@ -166,9 +175,20 @@ local function ohneZugang(jetzt)
   return "kein_netz", "Kein Zugangspunkt in Reichweite"
 end
 
+-- Klartext bleibt hier (TLS-Pflicht): zaehlen und unten auf der Startseite
+-- melden
+local funkFilter = tlsfilter.neu()
+local function klartextGesperrt()
+  local Z = M.zustand
+  Z.klartext = Z.klartext + 1
+  Z.meldung = "Klartext gesperrt: nur TLS"
+  os.queueEvent("mobil_netz", Z.phase, Z.apName, Z.ip)
+end
+
 -- Modem-Huelle: kennzeichnet jeden Netzwerk-Frame mit dem Zugangspunkt und
--- verwirft ihn, solange keiner gewaehlt ist. Fehler beim Senden (Modem
--- gerade abgenommen) duerfen den Netzablauf nicht abbrechen.
+-- verwirft ihn, solange keiner gewaehlt ist oder er nicht durch den
+-- TLS-Filter kommt. Fehler beim Senden (Modem gerade abgenommen) duerfen den
+-- Netzablauf nicht abbrechen.
 local function huelle(name)
   local echt = peripheral.wrap(name)
   local h = {}
@@ -183,6 +203,7 @@ local function huelle(name)
   h.transmit = function(kanal, antwort, msg)
     if type(msg) == "table" and msg.cceth then
       if not M.zustand.ap then return end
+      if not funkFilter.pruefe(msg) then return klartextGesperrt() end
       msg.ap = M.zustand.ap
     end
     if echt then pcall(echt.transmit, kanal, antwort, msg) end
@@ -206,8 +227,9 @@ local function oeffne(ip)
     melde("kein_modem", "Kein Modem - Funk- oder Endermodem anlegen")
     return false, err
   end
-  -- Pocket: Adresse immer per DHCP ueber den Zugangspunkt
+  -- Pocket: Adresse immer per DHCP ueber den Zugangspunkt, TLS Pflicht
   ip.cfg.dhcp = true
+  ip.funknetz = true
   local iface = ip.ifs[1]
   iface.ip, iface.maske = nil, nil
   iface.modem = huelle(iface.name)

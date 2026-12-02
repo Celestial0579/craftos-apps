@@ -16,9 +16,11 @@
 --
 -- Der IP-Stack laeuft als gemeinsamer Dienst: Programme, die von hier aus
 -- gestartet werden (browser, mail, ai_chat), benutzen dieselbe Verbindung.
--- Ohne Funk-Verschluesselung kann jeder in Reichweite mithoeren - fuer die
--- Enterprise-Dienste TLS einschalten (/etc/tls_ca.pub, siehe Wiki). Fehlt
--- die Datei, warnt die Startseite.
+-- Funk kann jeder in Reichweite mithoeren, deshalb ist TLS Pflicht: ohne
+-- /etc/tls_ca.pub (oeffentlicher Schluessel der CA, siehe Wiki) gibt es
+-- keine Anmeldung, keine Dateien und keine KI, die Startseite sagt, was
+-- fehlt. Klartext anderer Programme laesst der Funk-Filter nicht in die
+-- Luft (tlsfilter.lua, auf dem Pocket und am Zugangspunkt).
 
 if not package.path:find("/Apps/?.lua", 1, true) then
   package.path = package.path .. ";/Apps/?.lua;/Apps/?/init.lua"
@@ -43,10 +45,13 @@ local smb = optional("smb_client")
 local ai = optional("ai_client")
 local proto = optional("ent_proto")
 
--- TLS haengt an einer Stelle: ent_proto.tlsAktiv() (/etc/tls_ca.pub). Die
--- Startseite warnt nur; ob TLS auf Pocket-Computern Pflicht wird, ist noch
--- nicht entschieden.
-local function ohneTls() return not (proto and proto.tlsAktiv()) end
+-- TLS-Pflicht: nil, wenn der CA-Schluessel da und gueltig ist; sonst Text
+-- (was fehlt, wie man es bekommt) und Kurzfassung fuer die Startseite.
+-- Dieselbe Pruefung macht ent_proto.verbinde fuer jedes Programm.
+local function tlsFehlt()
+  if not proto then return "ent_proto fehlt (/Apps/update, Paket mobil)", "ent_proto fehlt" end
+  return proto.tlsFehlt()
+end
 
 local F = ui.F
 
@@ -78,6 +83,12 @@ local function hinweis(text)
   ui.meldung(text)
 end
 
+-- Langer Hinweis als eigene Seite (Ruecktaste = zurueck)
+local function tlsHinweis(text)
+  A.meldung = text
+  ui.anzeigen("TLS fehlt", {}, textZeilen(text), {})
+end
+
 -- ================= Seiten =================
 local function anmelden()
   A.seite = "anmelden"
@@ -90,6 +101,8 @@ local function anmelden()
     end
     return
   end
+  local fehlt = tlsFehlt()
+  if fehlt then return tlsHinweis(fehlt) end
   if not verbunden() then return hinweis("Kein Netz") end
   ui.leeren()
   ui.leiste("Anmelden")
@@ -113,6 +126,8 @@ end
 local function dateien()
   A.seite = "dateien"
   if not smb then return hinweis("SMB-Client fehlt") end
+  local fehlt = tlsFehlt()
+  if fehlt then return tlsHinweis(fehlt) end
   if not angemeldet() then return hinweis("Erst anmelden") end
   smb.install()
   local pfad = "net"
@@ -138,6 +153,8 @@ end
 local function kiFragen()
   A.seite = "ki"
   if not ai then return hinweis("KI-Client fehlt") end
+  local fehlt = tlsFehlt()
+  if fehlt then return tlsHinweis(fehlt) end
   if not angemeldet() then return hinweis("Erst anmelden") end
   ui.leeren()
   ui.leiste("KI fragen")
@@ -206,8 +223,9 @@ local function zeichne()
   ui.schreibe(2, 4, "Adresse: " .. tostring(Z.phase == "verbunden" and Z.ip or "-"), F.text, F.hinter)
   local s = angemeldet() and ad.getSession()
   ui.schreibe(2, 5, "Konto:   " .. (s and s.user.uid or "nicht angemeldet"), F.text, F.hinter)
-  A.tlsWarnung = ohneTls()
-  if A.tlsWarnung then ui.schreibe(2, 6, "Ohne TLS: Funk mithoerbar", F.fehler, F.hinter) end
+  local _, kurz = tlsFehlt()
+  A.tlsFehlt = kurz
+  if kurz then ui.schreibe(2, 6, kurz, F.fehler, F.hinter) end
   zeilenMenue = {}
   local y = 7
   for _, m in ipairs(MENUE) do
