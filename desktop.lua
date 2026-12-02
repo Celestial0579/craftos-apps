@@ -665,7 +665,10 @@ local dienste = {}
 
 local function fortsetzenDienst(d, e)
   if d.tot then return end
-  if d.filter and e[1] ~= d.filter and e[1] ~= "terminate" then return end
+  -- Strg+T gilt dem Programm im Fenster, nie den Hintergrunddiensten (sonst
+  -- beendete Strg+T am Anmeldedialog z. B. die Lock-Verlaengerung von SMB)
+  if e[1] == "terminate" then return end
+  if d.filter and e[1] ~= d.filter then return end
   local vorher = term.redirect(d.term)
   local ok, filter = coroutine.resume(d.co, table.unpack(e, 1, e.n or #e))
   d.term = term.current()
