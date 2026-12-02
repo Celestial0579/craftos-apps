@@ -48,6 +48,7 @@ Fenster der Turtle bzw. des Computers ziehen.
 | `monsterabwehr.lua` | Melee Turtle | `monsterabwehr [radius]` |
 | `spielerabwehr.lua` | Melee Turtle | `spielerabwehr <radius> <erlaubt1> [...]` |
 | `bodyguard.lua` | Melee Turtle | `bodyguard <besitzer> [abstand] [schutzradius]` |
+| `fackeln.lua` | jede Turtle (optional Geo Scanner, Environment Detector) | `fackeln flaeche <breite> <laenge>`, `fackeln hoehle <radius>` |
 | `office.lua` | Computer | `office` |
 | `desktop.lua` | Erweiterter Computer | `desktop`, `desktop monitor` |
 
@@ -59,6 +60,13 @@ im Hauptverzeichnis liegen.
 
 `kampf.lua` ist die gemeinsame Bibliothek der Melee-Programme und muss
 im selben Ordner liegen.
+
+`fackeln.lua` leuchtet ein Gebiet nach Lichtlevel aus: Die Turtle erkundet
+es, rechnet das Blocklicht aus (mit Environment Detector misst sie es auch)
+und setzt möglichst wenige Fackeln oder Laternen an die dunklen Stellen.
+Sie baut nie etwas ab, braucht kein GPS und richtet ihren Autostart selbst
+ein. `fackeln_kern.lua` (Rechenkern) muss im selben Ordner liegen. Aufbau,
+Optionen und Grenzen: [docs/fackeln.md](docs/fackeln.md).
 
 ## Internet
 
