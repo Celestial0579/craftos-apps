@@ -1,8 +1,10 @@
 -- Auswahlliste des Updaters, ohne Netz: GitHub ist nachgebildet und liefert
 -- den Repo-Stand aus /quelle aus. Geprueft werden der erste Start ueber
 -- install (51x19), update liste auf Pocket-Groesse (26x20), eine Turtle ohne
--- Farbe (39x13), sehr kleine Fenster, update leise und Strg+T. Tastatur und
--- Maus kommen per os.queueEvent, geprueft wird der Fensterinhalt.
+-- Farbe (39x13), sehr kleine Fenster, update leise und Strg+T. Dazu: install
+-- <paket> und update installiere/entferne/test auf einem neuen Geraet zeigen
+-- keine Liste. Tastatur und Maus kommen per os.queueEvent, geprueft wird der
+-- Fensterinhalt.
 local T = require("t")
 
 local REPO = "Celestial0579/craftos-apps"
@@ -462,6 +464,70 @@ local function leise()
     and bildText(win):find("Welche Pakete", 1, true) == nil, alsText(gespeichert()))
 end
 
+-- 5b) Neues Geraet mit Befehl: install <paket>, update installiere/entferne/test
+-- fragen nicht, warten auf nichts und beginnen mit leerer Auswahl
+local function ohneListe()
+  local function keineListe(name, win, erg)
+    local bt = bildText(win)
+    T.check(name .. ": keine Liste, kein Warten", erg == true and sauber(win)
+      and bt:find("Welche Pakete", 1, true) == nil, tostring(erg) .. ": " .. bt)
+  end
+
+  -- install <paket>: Updater holen, genau dieses Paket samt Abhaengigkeiten
+  local p = namen[1]
+  for _, n in ipairs(namen) do
+    if pakete[n].braucht and #pakete[n].braucht > 0 then p = n; break end
+  end
+  neuesGeraet(false)
+  local win = fenster(51, 19, true)
+  local erg = lauf(win, function() end, fs.combine(QUELLE, "install.lua"), p)
+  keineListe("install " .. p, win, erg)
+  T.check("install " .. p .. ": Auswahl = " .. p, gleicheMenge(gespeichert(), { p }), alsText(gespeichert()))
+  pruefeDateien("install " .. p .. ": Paket samt Abhaengigkeiten geladen", { p })
+
+  -- update installiere a b
+  neuesGeraet(true)
+  win = fenster(51, 19, true)
+  erg = lauf(win, function() end, "/Apps/update.lua", "installiere", namen[N], namen[1])
+  keineListe("update installiere", win, erg)
+  T.check("update installiere: Auswahl = genannte Pakete", gleicheMenge(gespeichert(), { namen[1], namen[N] }),
+    alsText(gespeichert()))
+  pruefeDateien("update installiere: genau diese Pakete geladen", { namen[1], namen[N] })
+
+  -- update entferne a: leere Auswahl, nur die Basis
+  neuesGeraet(true)
+  win = fenster(51, 19, true)
+  erg = lauf(win, function() end, "/Apps/update.lua", "entferne", namen[1])
+  keineListe("update entferne", win, erg)
+  T.check("update entferne: leere Auswahl", gleicheMenge(gespeichert(), {}), alsText(gespeichert()))
+  pruefeDateien("update entferne: nur die Basis", {})
+
+  -- update test zeigt nur an und merkt sich nichts (hohes Fenster: ganze Ausgabe)
+  neuesGeraet(true)
+  win = fenster(51, 60, true)
+  local d0 = downloads
+  erg = lauf(win, function() end, "/Apps/update.lua", "test")
+  keineListe("update test", win, erg)
+  T.check("update test: nichts geladen, nichts gespeichert", downloads == d0 and gespeichert() == nil
+    and not fs.exists("/Apps/.update_stand")
+    and bildText(win):find("Stand im Repo: " .. SHA:sub(1, 7), 1, true) ~= nil, bildText(win))
+
+  -- danach fragt update ohne Befehl wie beim ersten Start
+  win = fenster(51, 19, true)
+  local listen = 0
+  erg = lauf(win, function()
+    if warteBis(function() return text(win, 1):find("Welche Pakete braucht dieser Computer?", 1, true) ~= nil end) then
+      listen = listen + 1
+      taste(keys.enter)
+    end
+  end, "/Apps/update.lua")
+  local vor, soll = vorschlag("erweitert"), {}
+  for _, n in ipairs(namen) do if vor[n] then soll[#soll + 1] = n end end
+  T.check("nach update test fragt update noch wie beim ersten Start", erg == true and listen == 1
+    and gleicheMenge(gespeichert(), soll), listen .. " Listen, " .. alsText(gespeichert()))
+  pruefeDateien("nach update test: Vorschlag geladen", soll)
+end
+
 -- 6) Strg+T in der Liste: nichts gespeichert, Bildschirm sauber
 local function abbruch()
   vergessen()
@@ -550,6 +616,7 @@ T.lauf(function()
     listeAnsehen(auswahl)
     turtleOhneFarbe()
     leise()
+    ohneListe()
     abbruch()
     listeBeimErstenStart()
     groesseAendern()

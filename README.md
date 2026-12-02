@@ -30,7 +30,9 @@ schaltet das ab).
 Die Auswahl beim ersten Start und bei `update liste` ist eine Liste zum
 Ankreuzen. Blättern geht mit Pfeiltasten, Bild auf/ab, Pos1/Ende oder dem
 Mausrad. Leertaste oder Klick schaltet ein Paket um, `A` wählt alle bzw.
-keine, Enter übernimmt.
+keine, Enter übernimmt. `install holz`, `update installiere`, `update entferne`
+und `update test` fragen nie: Auf einem neuen Gerät beginnen sie mit einer
+leeren Auswahl, `install` und `installiere` nehmen nur die genannten Pakete.
 
 Kurzform für neue Geräte: `wget …/install.lua install`, dann
 `install holz` (holt den Updater und installiert das Paket).

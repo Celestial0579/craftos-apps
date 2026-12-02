@@ -14,8 +14,10 @@
 --   update auto an|aus        - beim Start automatisch abgleichen (Standard: an)
 --   update aufraeumen         - alte Kopien im Hauptverzeichnis loeschen
 --
--- Beim ersten Start fragt der Updater, welche Pakete dieser Computer bzw.
--- diese Turtle braucht, und schlaegt passende vor. Geladen werden nur die
+-- Beim ersten Start (update ohne Befehl oder update liste) fragt der
+-- Updater, welche Pakete dieser Computer bzw. diese Turtle braucht, und
+-- schlaegt passende vor. installiere, entferne und test fragen nie, auf
+-- einem neuen Geraet beginnen sie mit leerer Auswahl. Geladen werden nur die
 -- gewaehlten Pakete samt ihren Abhaengigkeiten (Paketliste: pakete.lua im
 -- Repo). Er loescht nur Dateien, die er selbst installiert hat - eigene
 -- Programme in /Apps bleiben. Einstellungen und Spielstaende liegen
@@ -392,7 +394,9 @@ local function ersteAuswahl()
     print("Umstellung auf Pakete: behalte " .. #t .. " Pakete (update liste / update entferne ...).")
     return t
   end
-  if leise then return {} end
+  -- Gefragt wird nur bei "update" ohne Befehl und bei "update liste".
+  -- installiere/entferne/test, leise usw. beginnen leer und warten nie.
+  if befehl and befehl ~= "liste" then return {} end
   local frage = "Welche Pakete braucht " .. (turtle and "diese Turtle" or "dieser Computer") .. "?"
   return paketListe(frage, vorschlag(), "installieren"), true
 end
@@ -405,7 +409,9 @@ end
 local gefragt = false   -- Auswahlliste lief in diesem Aufruf schon
 if not auswahl then
   auswahl, gefragt = ersteAuswahl()
-  speichere(AUSWAHL, auswahl)
+  -- test und aufraeumen gleichen nicht ab und merken sich nichts:
+  -- der naechste Start ohne Befehl fragt dann noch
+  if befehl ~= "test" and befehl ~= "aufraeumen" then speichere(AUSWAHL, auswahl) end
 end
 
 if befehl == "installiere" or befehl == "entferne" then
