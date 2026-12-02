@@ -15,6 +15,7 @@ Desktop, ein eigenes Internet aus Modems und eine Enterprise-Infrastruktur
 | [HowTo: Dienste](HowTo-Dienste) | Root-DNS, Web- und Mailserver, Firewall-Freigaben |
 | [HowTo: Enterprise](HowTo-Enterprise) | Domain Controller, SMB, Desktop-Login, NFC-Smartcards, KI |
 | [HowTo: Mobil](HowTo-Mobil) | Pocket-Computer mit Funk: Zugangspunkte, Roaming, Anmeldung unterwegs |
+| [Modpack-Peripherie](Modpack-Peripherie) | Welche Mod-Blöcke ein Computer ansprechen kann, Apps dafür |
 | [Fehlersuche](Fehlersuche) | Typische Probleme und wie man sie findet |
 
 ## Begriffe in 30 Sekunden

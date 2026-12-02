@@ -50,6 +50,8 @@ Fenster der Turtle bzw. des Computers ziehen.
 | `bodyguard.lua` | Melee Turtle | `bodyguard <besitzer> [abstand] [schutzradius]` |
 | `office.lua` | Computer | `office` |
 | `desktop.lua` | Erweiterter Computer | `desktop`, `desktop monitor` |
+| `energie.lua` | Computer | `energie` – Energie-Monitor: Speicher, Energy Detector, Energy Meter |
+| `lager.lua` | Computer | `lager` – Lager-Terminal für ME/RS Bridge: suchen, auslagern, herstellen |
 | `mobil.lua` | Pocket-Computer (Funk-/Endermodem) | `mobil` – Funknetz mit Roaming, Anmeldung, Dateien, KI |
 
 `desktop.lua` ist eine Fensteroberfläche mit Maus: Fenster verschieben,

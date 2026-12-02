@@ -58,6 +58,16 @@ return {
     dateien = { "desktop.lua" },
   },
 
+  -- Modpack-Peripherie (siehe Wiki: Modpack-Peripherie)
+  energie = {
+    text = "Energie-Monitor (Speicher, Energy Detector, Energy Meter)", geraet = "computer",
+    dateien = { "energie.lua" }, braucht = { "netz-basis" },
+  },
+  lager = {
+    text = "Lager-Terminal (ME/RS Bridge: suchen, auslagern, herstellen)", geraet = "computer",
+    dateien = { "lager.lua" }, braucht = { "netz-basis" },
+  },
+
   -- Pocket-Computer
   mobil = {
     text = "Mobil (Funknetz, Anmeldung, Dateien, KI)", geraet = "pocket",

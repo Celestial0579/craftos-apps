@@ -28,6 +28,10 @@ SZENARIEN = {
     "syntax": [
         (0, "szenarien/syntax.lua"),
     ],
+    # Modpack-Apps (energie, lager) gegen nachgebildete Peripherie
+    "module": [
+        (0, "szenarien/module.lua"),
+    ],
     "backbone": [
         (0, "szenarien/backbone/dienste.lua"),
         (1, "szenarien/backbone/web.lua"),

@@ -11,6 +11,9 @@
 5. [Enterprise](HowTo-Enterprise)
 6. [Mobil (Pocket)](HowTo-Mobil)
 
+**Modpack**
+- [Peripherie und Apps](Modpack-Peripherie)
+
 **Hilfe**
 - [Fehlersuche](Fehlersuche)
 - [Repo](https://github.com/Celestial0579/craftos-apps)
