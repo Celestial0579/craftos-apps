@@ -204,6 +204,11 @@ end, function()
     T.check("Ablauf: ohne DC keine Erneuerung, Desktop sperrt beim Ablauf",
       gesperrt and sitzung() == nil and os.epoch("utc") >= ablauf1, bildText())
     netzFrei()
+    -- Sperrdialog wie im echten Betrieb laenger als 1 s offen lassen: Er holt
+    -- dabei den Sekundentakt der Hauptschleife ab. Ohne neuen Takt nach dem
+    -- Dialog bliebe die Uhr stehen, und ein abgelaufenes Token sperrte den
+    -- Desktop nie wieder (siehe "Abgelaufene Sitzung sperrt den Desktop").
+    warte(2)
     tippe("alice"); warte(0.5); tippe("alicepw")
     T.check("Ablauf: danach wieder Anmeldung", warteBis(function() return sitzung() ~= nil end, 15))
 
@@ -422,7 +427,16 @@ end, function()
     T.check("Sperren ohne DC: sofort gesperrt", dauer ~= nil and dauer < 4 and sitzung() == nil,
       dauer and string.format("%.1f s", dauer) or bildText())
     dcFrei()
+    -- Auch nach dem Sperren ueber das Menue muss der Sekundentakt weiterlaufen,
+    -- wenn der Sperrdialog laenger als 1 s offen war
+    warte(2)
     T.check("Nach dem DC-Ausfall wieder Anmeldung", anmelden("bob", "bobpw"))
+    local uhr0 = taskleiste()
+    T.check("Nach dem Sperren ueber das Menue laeuft die Uhr weiter",
+      warteBis(function() return taskleiste() ~= uhr0 end, 5), uhr0)
+    adMod.logout()
+    T.check("Nach dem Sperren ueber das Menue sperrt ein Sitzungsende den Desktop",
+      warteBis(function() return bildText():find("Desktop gesperrt", 1, true) ~= nil end, 10), bildText())
   end)
   warte(3600)
 end)
