@@ -26,6 +26,8 @@ schaltet das ab).
 | `update installiere alles` | alles |
 | `update test` | nur anzeigen, was sich ändern würde |
 | `update aufraeumen` | alte Kopien im Hauptverzeichnis löschen |
+| `update quelle [auto\|github\|spiegel [name]]` | woher laden (Standard `auto`: erst Git-Spiegel, dann GitHub) |
+| `update version [commit\|aktuell]` | Versionen auf dem Git-Spiegel, alten Stand festhalten, zurück zum neuesten |
 
 Kurzform für neue Geräte: `wget …/install.lua install`, dann
 `install holz` (holt den Updater und installiert das Paket).
@@ -34,8 +36,14 @@ Die Pakete stehen in `pakete.lua`. **Jede neue `.lua`-Datei muss dort in
 einem Paket eingetragen werden**, sonst liefert der Updater sie nicht aus
 (`update test` zeigt fehlende Einträge).
 
-Ohne HTTP (manche Server schalten es ab): die `.lua`-Dateien einfach ins
-Fenster der Turtle bzw. des Computers ziehen.
+**Git-Spiegel:** Ohne Anmeldung erlaubt GitHub nur 60 Abfragen pro Stunde –
+für alle Computer eines Servers zusammen. Ein Computer mit `gitspiegel`
+holt den Stand einmal je Takt und verteilt ihn im eigenen Netz (`git.mc`).
+`update` fragt dort zuerst, verschlüsselt (braucht `/etc/tls_ca.pub`), und
+braucht dann selbst kein HTTP. Einrichten: [HowTo: Dienste](https://github.com/Celestial0579/craftos-apps/wiki/HowTo-Dienste).
+
+Ganz ohne HTTP und Netz: die Dateien einfach ins Fenster der Turtle bzw.
+des Computers ziehen.
 
 ## Programme
 
@@ -74,6 +82,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | DHCP / DNS | Adressvergabe, Namensauflösung (A, CNAME, MX, SRV, TXT) |
 | CTTP (TCP 80) | Web: Seitenformat ccml mit Links, Farben, Formularen, Server-Skripten |
 | SMTP (25) / POP3 (110) | Mail, auch zwischen verschiedenen Domains |
+| TLS (`tls.lua`) | Verschlüsselung mit eigener CA und Sperrliste: CTTPS (443), SMTPS (465), POP3S (995), Enterprise-Dienste |
 
 | Programm | Aufgabe | Aufruf |
 |---|---|---|
@@ -86,6 +95,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `browser.lua` | Webbrowser | `browser [adresse]` |
 | `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
 | `mail.lua` | Mailprogramm | `mail` |
+| `gitspiegel.lua` | Stand der Apps von GitHub im Netz verteilen (Versionen, Browserseiten) | `gitspiegel [name]` |
 | `netzassistent.lua` | Rolle wählen (Benutzer, DNS, DHCP, Web, Mail, Router), Konfiguration + Autostart schreiben, Verbindung testen | `netzassistent` |
 
 Am einfachsten richtet man jeden Computer mit `netzassistent` ein: er
@@ -300,14 +310,17 @@ Schnittstellen stehen in [PROTOCOL.md](PROTOCOL.md).
 
 Die Integrationstests starten mehrere Computer in
 [CraftOS-PC](https://www.craftos-pc.cc/) (DNS, Domain Controller, SMB,
-AI-Gateway, Clients) und prüfen Login, Smartcard, Netzlaufwerke und Desktop.
-NFC Reader und Cryptographic Accelerator gibt es in CraftOS-PC nicht – die
-Tests nutzen Attrappen (`tests/lib/mock_cp.lua`). Das echte Verhalten der
-Mod muss einmal im Spiel geprüft werden.
+AI-Gateway, Web, Mail, Git-Spiegel, Clients) und prüfen Routing, Login,
+Smartcard, Netzlaufwerke, Desktop, TLS und den Updater. NFC Reader und
+Cryptographic Accelerator gibt es in CraftOS-PC nicht – die Tests nutzen
+Attrappen (`tests/lib/mock_cp.lua`), ebenso für GitHub
+(`tests/lib/githubmock.lua`, die Tests brauchen kein Internet). Das echte
+Verhalten im Spiel muss einmal dort geprüft werden.
 
 ```
 python tests/run.py --craftos "C:\Pfad\zu\CraftOS-PC_console.exe"
-python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb)
+python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb, tlsdienste, gitspiegel)
+python tests/run.py gitspiegel          # einzelnes Szenario
 ```
 
 Die Tests laufen auch automatisch bei jedem Push (GitHub Actions).

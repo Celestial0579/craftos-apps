@@ -72,7 +72,7 @@ Jeder Router braucht eine **eigene** AS-Nummer (siehe `bgp.lua`).
 | Dienst | Adresse | Name |
 |---|---|---|
 | Root-DNS | `10.0.0.53` | – (bei allen Computern als DNS eintragen) |
-| Git-Spiegel (geplant) | `10.0.0.80` | `git.mc` |
+| Git-Spiegel (`gitspiegel.lua`) | `10.0.0.80` | `git.mc` |
 
 Namen enden auf **`.mc`** (z. B. `shop.mc`, `post.mc`). Server tragen sich
 beim Root-DNS selbst ein.

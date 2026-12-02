@@ -321,7 +321,9 @@ Saubere Trennung zwischen gemeinsamen Bibliotheken (`intern = true`), Client-Pak
 
 | Paketname | Typ | Dateien | Abhängigkeiten (`braucht`) |
 |---|---|---|---|
-| `ent-krypto` | intern | `ent_krypto.lua`, `ent_proto.lua` | – |
+| `ent-krypto` | intern | `ent_krypto.lua`, `ent_proto.lua` | `tls` |
+| `tls` | intern | `tls.lua`, `ccryptolib/*` | – |
+| `tls-ca` | Admin | `tls_ca.lua` | `tls` |
 | `ad-basis` | intern | `ad_client.lua` | `netz-basis`, `ent-krypto` |
 | `ad-dc` | Server | `ad_dc.lua`, `ad_admin.lua` | `netz-basis`, `ent-krypto` |
 | `smb-basis` | intern | `smb_client.lua` | `netz-basis`, `ent-krypto`, `ad-basis` |
@@ -330,3 +332,237 @@ Saubere Trennung zwischen gemeinsamen Bibliotheken (`intern = true`), Client-Pak
 | `smartcard-admin` | Admin | `smartcard_admin.lua` | `smartcard`, `ad-basis` |
 | `ai-client` | Client | `ai_client.lua`, `ai_chat.lua` | `netz-basis`, `ent-krypto`, `ad-basis` |
 | `ai-gateway` | Server | `ai_gateway.lua` | `netz-basis`, `ent-krypto` |
+| `gitspiegel` | Server | `gitspiegel.lua` | `netz-basis`, `tls` |
+
+`netz-basis` enthält zusätzlich `cttp.lua`; `browser`, `mail`, `webserver`
+und `mailserver` brauchen `tls`.
+
+---
+
+## 8. TLS (`tls.lua`, Protokoll `cctls1`)
+
+Ende-zu-Ende-Verschlüsselung über TCP mit eigener Root-CA (`tls_ca.lua`).
+Bausteine aus `ccryptolib`: X25519 (Schlüsseltausch), Ed25519
+(Unterschriften), ChaCha20-Poly1305 (Datensätze), BLAKE3 (Schlüsselableitung).
+
+### 8.1 Handshake
+Beide Handshake-Zeilen sind `textutils.serialize(t, { compact = true })` + `"\n"`.
+
+1. Client → Server: `{ v = "cctls1", pub = <X25519 hex>, rand = <32 Byte hex>, crl = <Nr. der eigenen Sperrliste, 0 = keine> }`
+2. Server → Client: `{ v = "cctls1", pub = <X25519 hex>, zert = { namen, pub, bis, sig }, sig = <Ed25519 hex>, crl = <Sperrliste> }`
+   - `zert.sig` = Ed25519 der CA über `"cctls1-cert:" .. namen (mit ",") .. ":" .. pub .. ":" .. bis`
+   - `sig` = Ed25519 mit dem Zertifikatsschlüssel über das Transkript
+     `cctls1|cPub|cRand|sPub|namen|zert.pub|zert.bis|zert.sig`
+   - `crl` nur, wenn der Server eine Sperrliste mit höherer Nummer hat als der Client meldet.
+3. Der Client übernimmt eine mitgeschickte Sperrliste (8.2), prüft das Zertifikat (CA-Unterschrift,
+   Ablauf, Sperre, Name) und die Transkript-Unterschrift.
+4. Schlüssel: `basis = BLAKE3keyed(BLAKE3(X25519-Geheimnis), Transkript)`,
+   `c2s = BLAKE3keyed(basis, "c2s")`, `s2c = BLAKE3keyed(basis, "s2c")`.
+
+Datensätze: `hex(tag16 .. ChaCha20-Poly1305(text))` + `"\n"`, höchstens 1024 Byte Klartext je
+Datensatz, Nonce = 4 Nullbytes + 8-Byte-Zähler je Richtung (kein Wiederholen, kein Umordnen).
+Ein manipulierter Datensatz beendet die Verbindung.
+
+Handshake-Zeilen werden nur eingelesen, wenn sie höchstens 128 KiB lang sind und nur aus
+`A-Z a-z 0-9`, Leerraum und `{ } = , " . - _ / : ;` bestehen. Ohne Klammern kann
+`textutils.unserialize` dabei keine Funktion anlegen oder aufrufen.
+
+### 8.2 Sperrliste
+```lua
+{ v = "cctls1-crl", nr = 3, zeit = <epoch-ms>,
+  gesperrt = { { pub = <Server-Schlüssel hex>, zeit = <epoch-ms>, bis = <Ablauf des Zertifikats>, grund = "..." }, ... },
+  sig = <Ed25519 der CA hex> }
+```
+- Unterschrieben wird `cctls1-crl|<nr>|<zeit>|<eintrag>;<eintrag>...` mit
+  `eintrag = pub,zeit,bis,grund` (sortiert, Zahlen ganzzahlig, `grund` nur `A-Z a-z 0-9 . - _ /` und Leerzeichen, max. 60 Zeichen).
+- Gesperrt wird der öffentliche Server-Schlüssel (`zert.pub`). `tls_ca` erzeugt für jedes Zertifikat
+  einen neuen Schlüssel, die Sperre trifft also genau ein Zertifikat.
+- Übernommen wird eine Liste nur mit gültiger CA-Unterschrift, höchstens 500 Einträgen und einer
+  **höheren** Nummer als die eigene. Hat die Liste der CA schon 500 gültige Einträge, lehnt
+  `tls_ca sperren` jede weitere Sperre mit „Sperrliste voll“ ab, statt eine Liste zu verteilen,
+  die kein Client annimmt.
+- Dateien: `/etc/tls_sperrliste` (alle Rechner), `/etc/tls_ca.sperrliste` (Hauptkopie der CA),
+  `/etc/tls_ca.register` (`sperrNr`: die Nummer läuft auch nach Verlust der Liste weiter).
+- Die Prüfung steckt in `tls.zertPruefen` und gilt damit für alle TLS-Verbindungen (auch AD, SMB, KI).
+
+### 8.3 Verbindungsregeln für Web und Mail (`tls.verbindeAuto`)
+| `opt.modus` | Verhalten |
+|---|---|
+| `auto` (Standard) | ohne `/etc/tls_ca.pub`: Klartext. Sonst TLS auf dem TLS-Port. Klartext nur, wenn der TLS-Port gar nicht antwortet (TCP-Fehler) **und** der Name nicht in `/etc/tls_bekannt` steht |
+| `tls` | nur TLS |
+| `klar` | nur Klartext |
+
+- Zertifikatsfehler beenden den Versuch immer (kein Rückfall).
+- Nach jedem erfolgreichen Handshake steht der Name in `/etc/tls_bekannt` (wie HSTS). Eingetragen
+  werden nur Namen und Adressen aus `A-Z a-z 0-9 . - _` (höchstens 253 Zeichen), damit ein Name mit
+  Zeilenumbruch keine weiteren Einträge in die Datei schreibt.
+- Rückgabe: `sock, { tls, zert, port, rueckfall }` oder `nil, fehler, art` (`ca`, `tcp`, `tls`).
+
+### 8.4 CTTP und CTTPS (`cttp.lua`)
+```
+GET /pfad?a=1 CTTP/1.0           CTTP/1.0 200 OK
+Host: shop.mc                    Inhalt-Typ: ccml | text | json
+Laenge: 0                        Laenge: 1234
+Verbindung: halten               Verbindung: halten
+                                 
+<Inhalt>                         <Inhalt>
+```
+- CTTP auf TCP 80, CTTPS = dasselbe über TLS auf TCP 443.
+- Formularfelder (`POST`) als `k=v&k2=v2`, Sonderzeichen als `%XX`. Anfrage-Inhalt max. 20000 Byte.
+- Status: 200, 304 Unveraendert, 400, 403, 404, 405, 500, 503.
+- `Verbindung: halten`: der Server wartet bis 15 s auf die nächste Anfrage (max. 100 je
+  Verbindung), der Client hält ungenutzte Verbindungen 10 s.
+- Adressen: `cttps://name/pfad` nur TLS; `cttp://name/pfad` Klartext, außer der Name steht in
+  `/etc/tls_bekannt`; `name/pfad` wie `tls.verbindeAuto` im Modus `auto`. Ein Name, dessen
+  TLS-Port gerade zu war, wird 5 Minuten lang direkt im Klartext gefragt (solange er nicht gemerkt ist).
+- Gehaltene Klartext-Verbindungen werden nur benutzt, wenn ohnehin Klartext gewählt ist.
+
+### 8.5 Mail über TLS
+- **SMTPS** TCP 465 und **POP3S** TCP 995: implizites TLS, danach dieselben Befehle wie SMTP/POP3.
+  Der Mailserver braucht ein Zertifikat für `mail.<domain>` und `<domain>`.
+- Zustellung an fremde Domains: MX abfragen, je Ziel `tls.verbindeAuto(ip, ziel, 25, 465, 10, { host = <MX-Name> })`.
+- `mail.lua`: Server über MX finden, POP3S/SMTPS bevorzugt; Titel `[TLS]` bzw. `[offen]`.
+- Mehrzeilige Antworten werden in einem `senden` geschickt (über TLS ein Datensatz statt einer je Zeile).
+
+### 8.6 Messwerte und Grenzen
+Emulator (CraftOS-PC 2.8.3), Test `tlsdienste`:
+
+| Was | Zeit |
+|---|---|
+| `random.initAuto` (Timing-Entropie, einmal je Programm; Server beim Lauschen) | ca. 590 ms |
+| X25519 Schlüssel / Austausch | 1,4 / 5,8 ms |
+| Ed25519 unterschreiben / prüfen | 2,6 / 8,2 ms |
+| ChaCha20-Poly1305 je KiB | 0,7 ms |
+| Handshake gesamt (zweiter und weitere) | ca. 40 ms |
+| 3 CTTPS-Seiten über gehaltene Verbindung | ca. 9 ms |
+| 8000 Zeichen über gehaltene Verbindung, TLS / Klartext | 42 / 9 ms |
+
+- Im Spiel deutlich langsamer (Cobalt-Interpreter; jedes TCP-Segment von 512 Byte wartet auf seine
+  Bestätigung). Hex verdoppelt die Datenmenge; Base64-Datensätze wären eine mögliche Verbesserung.
+- Erster Kontakt: Kann ein Angreifer den TLS-Port blockieren (Pakete verwerfen), fällt `auto` beim
+  allerersten Kontakt auf Klartext zurück. Danach schützt `/etc/tls_bekannt`. Wer sicher gehen will,
+  schreibt `cttps://` oder trägt den Namen vorab in `/etc/tls_bekannt` ein.
+- Eine Sperre wirkt erst, wenn der Client die neue Liste hat. Offene Verbindungen laufen weiter.
+- Ein Client ohne Sperrliste meldet `crl = 0` und bekommt die ganze Liste im Handshake mit (bis
+  500 Einträge, rund 50–90 KB), bis er sie gespeichert hat. Wer das absichtlich bei jedem
+  Verbindungsaufbau wiederholt, beschäftigt den Server, wie jede Flut von Verbindungen. Begrenzt
+  sind die Liste (500 Einträge) und die Handshake-Zeile (128 KiB); eine Bremse je Absender gibt
+  es nicht.
+- TLS schützt gegen **Mithörer mit Ender-Modem** und gegen Angreifer im Netz, die Pakete fälschen
+  oder sich als Server ausgeben. Es schützt **nicht gegen Server-Admins** und alle, die an die Dateien
+  eines Computers kommen: Schlüssel (`/etc/tls_server.key`, `/etc/tls_ca.key`) liegen als Dateien im
+  Weltordner.
+- Zufall in CC ist nur **spieltauglich**: `random.initAuto` sammelt Entropie aus Zeitmessungen
+  (mit Cryptographic Accelerator aus dessen Zufallsquelle). Für ein Spiel reicht das, für echte
+  Geheimnisse nicht.
+
+---
+
+## 9. Git-Spiegel (`gitspiegel.lua`) und Quellen von `update.lua`
+
+Ein Computer mit HTTP spiegelt das Repo ins CC-Netz; alle anderen holen den Stand dort, auch ohne
+HTTP. GitHub bekommt so eine Abfrage je Takt statt eine je Computer (ohne Anmeldung 60 pro Stunde
+und Server-IP).
+
+### 9.1 Abgleich mit GitHub
+Je Takt (`takt`, Standard 300 s) und Repo:
+
+1. `GET /repos/<repo>/git/ref/heads/<zweig>`, mit `If-None-Match: <ETag>`, sobald ein Stand da ist.
+   `304` = unverändert, fertig.
+2. Nur bei neuem Commit: `git/commits/<sha>` (Nachricht, Autor, Baum) und
+   `git/trees/<baum>?recursive=1`.
+3. Dateien über `https://raw.githubusercontent.com/<repo>/<commit>/<pfad>` (kein API-Limit). Geladen
+   wird nur, was noch nicht in der Ablage liegt; die Größe muss zum Baum passen.
+
+- Gespiegelt werden `pakete.lua` und alle Dateien darin, mit `pakete = { ... }` in
+  `/etc/gitspiegel.cfg` nur diese Pakete samt Abhängigkeiten.
+- `x-ratelimit-remaining`/`-reset` werden mitgelesen: Bei weniger als 2 freien Abfragen fragt der
+  Spiegel erst nach dem Zurücksetzen wieder.
+- Das ETag wird erst nach einem vollständigen Abgleich gespeichert: Ein abgebrochener Abgleich läuft
+  im nächsten Takt erneut. `os.queueEvent("gitspiegel_jetzt")` gleicht sofort ab.
+
+### 9.2 Ablage
+`/gitspiegel/<besitzer>_<name>_<zweig>/`:
+
+- `objekte/<blob-sha>`: jeder Inhalt einmal je Git-SHA, gepackt. Format `"r" .. inhalt` (ungepackt)
+  oder `"z" ..` LZ77-Bausteine: Byte < 128 = Byte+1 Zeichen folgen unverändert; Byte ≥ 128 =
+  Wiederholung der Länge Byte−125 (3…130), danach 2 Byte Abstand (bis 65535).
+- `staende`: Versionen, neueste zuerst, `textutils.serialize` und gepackt wie oben:
+  `{ commit, zeit, datum, autor, nachricht, dateien = { [pfad] = { sha, groesse } }, alle = { [pfad] = sha } }`.
+  `datum` = Commit-Zeit (`committer.date`), `zeit` = Zeitpunkt des Abgleichs.
+  `dateien` = gespiegelte Dateien; `alle` = alle `.lua`-Dateien und alle Dateien aus `pakete.lua`
+  (für `update test` und `update aufraeumen`).
+- `etag`: ETag des letzten Abgleichs.
+- Es bleiben `versionen` Stände (Standard 5); Objekte, die kein Stand mehr braucht, werden gelöscht.
+  Vor dem Laden wird der Platz geprüft (ungepackte Größe + 500 Byte je Datei + 8 KiB). Reicht er
+  nicht, bleibt nur der aktuelle Stand; reicht es dann noch nicht, wird nicht geladen.
+
+### 9.3 Auslieferung (CTTP 80, CTTPS 443)
+Die Abfragefelder `repo=<besitzer/name>` und `zweig=<zweig>` wählen das Repo (Standard: das erste).
+
+| Pfad | Antwort |
+|---|---|
+| `/` | Startseite (`ccml`): Repos, Versionen, letzter Abgleich, GitHub-Abfragen |
+| `/stand[?stand=<commit>]` | `json`: `{ repo, zweig, commit, datum, autor, nachricht, alle, gespiegelt = { [pfad] = groesse } }`. `503`, solange kein Stand da ist; `404` für unbekannte Stände. `stand` = Commit oder sein Anfang (ab 4 Zeichen) |
+| `/staende` | `json`: `[ { commit, datum, autor, nachricht }, ... ]`, neueste zuerst |
+| `/objekt/<sha>` | Inhalt der Datei mit dieser Git-SHA |
+| `/datei/<pfad>[?stand=]` | Inhalt nach Pfad (Standard: neuester Stand) |
+| `/commit/<sha>` | Dateiliste eines Stands (`ccml`) mit Links auf `/datei/...` |
+
+### 9.4 Quellen von `update.lua`
+`/etc/update.cfg`: `{ quelle = "auto" | "github" | "spiegel", spiegel = "git.mc", klartext = true, repo, zweig }`
+(alles optional).
+
+1. **Spiegel** (`auto`, `spiegel`): mit `/etc/tls_ca.pub` nur über `cttps://<spiegel>`, auch wenn
+   `klartext = true` gesetzt ist. Ohne CA nur mit `klartext = true` über `cttp://<spiegel>`, und
+   nie beim Abgleich beim Start (`update leise` aus `/startup/01_update.lua`). Antwortet der
+   Spiegel ohne TLS, gibt `update` eine Warnzeile aus. `/stand?repo=..&zweig=..[&stand=..]`,
+   dann `/objekt/<sha>` je Datei, die Größe wird geprüft. Dateien, die der Spiegel nicht hat, kommen
+   über raw von GitHub (wenn HTTP da ist).
+2. **GitHub** (`auto`, wenn der Spiegel nicht antwortet; `github`): `git/ref/heads/<zweig>` (entfällt
+   bei festgehaltenem Stand), `git/trees/<commit>?recursive=1`, Dateien über raw.
+
+- Festgehaltener Stand: `/Apps/.update_version` (`{ commit = <sha> }`), gesetzt mit
+  `update version <commit>`, gelöscht mit `update version aktuell`.
+- Eingaben: Commits (vom Spiegel, von GitHub, aus `/Apps/.update_version`) und Datei-SHAs gelten
+  nur als genau 40 Hex-Zeichen. Paketpfade nimmt `update` nur aus `A-Z a-z 0-9 _ - . /`, ohne `/`
+  am Anfang und ohne Teil nur aus Punkten (`.`, `..`); andere lehnt es ab und meldet sie. Die
+  Zeichenliste ist nötig, weil CC beim Öffnen Zeichen wie `: ? | *` und Leerzeichen am Rand
+  entfernt: Aus `.:.` oder ` ..` würde sonst `..`. Gelöscht wird nur innerhalb von `/Apps`.
+- Kein Rückschritt: `/Apps/.update_info` (`{ commit, datum, repo, zweig }`) merkt sich den
+  installierten Stand. Liefert eine Quelle für dasselbe Repo und denselben Zweig einen anderen
+  Commit mit älterer Commit-Zeit (`datum` aus `/stand`: die Zeit des Committers, nicht des Autors,
+  die bei Rebase und Cherry-Pick alt bleibt), bleibt `update` beim installierten Stand, außer ein
+  Stand ist festgehalten. Ein anderes Repo oder ein anderer Zweig ist kein Rückschritt. Eine
+  Commit-Zeit, die mehr als einen Tag nach der Uhr des Computers (`os.epoch("utc")`) liegt, gilt
+  als unbekannt: Ein Commit von einem Rechner, dessen Uhr vorgeht, blockiert so keine späteren
+  Updates. Die Zeit kennt `update` nur vom Spiegel: Nach einem Update direkt von GitHub greift der
+  Schutz erst nach dem nächsten Update über den Spiegel wieder. Zurück auf einen alten Stand für
+  alle: neuer Commit (`git revert`) statt Force-Push, für einzelne Computer `update version <commit>`.
+- Netz: Unter dem Desktop nutzt `update` den gemeinsamen Stack (`ip.dienst`). Sonst startet es einen
+  eigenen, aber nur mit `/etc/netz.cfg` und wenn kein weiteres Programm läuft (`multishell`): Pro
+  Computer darf nur ein Programm den Stack betreiben.
+- Dateien werden binär geladen und geschrieben (`binary = true`, Modus `"wb"`).
+
+### 9.5 Messwerte und Grenzen
+Emulator (CraftOS-PC 2.8.3), Test `gitspiegel` und eine Messung mit allen Paketdateien:
+
+| Was | Wert |
+|---|---|
+| Erster Abgleich, alle 63 Dateien aus `pakete.lua` (670 KB) | 1,2 s, gepackt 312 KB (47 %) |
+| Erster Abgleich Testrepo (10 Dateien, 111 KB) | ca. 1 s, gepackt 45 KB |
+| `update installiere` über CTTPS, 6 Dateien | ca. 0,95 s (davon ca. 0,6 s Zufallsgenerator) |
+| `ipstack.lua` (34 KB) über CTTP | ca. 40 ms |
+
+- Platz: Der Spiegel braucht für seine Programme rund 270 KB (davon `ccryptolib` 125 KB), ein
+  vollständiger Stand gepackt rund 310 KB; jede weitere Version nur ihre geänderten Dateien. Bei
+  1 MB je Computer (`computer_space_limit`, Standard) passen so einige Versionen. Mehr Platz in der
+  Serverkonfiguration oder `pakete = { ... }` schaffen Luft.
+- Ein falscher Spiegel (fremder Computer mit DNS-Eintrag `git.mc`) kommt ohne Zertifikat der CA
+  nicht durch, weil `update` nur `cttps` nimmt. Wer den Spiegel-Computer übernimmt oder Admin des
+  Servers ist, kann Programme unterschieben: den Spiegel schützen wie die CA. `update` prüft je
+  Datei nur die Länge, nicht die Git-SHA; die Prüfung gegen die SHA ist eine spätere Verbesserung.
+- Mit `klartext = true` (nur ohne CA) kann jeder, der im Netz als `<spiegel>` antwortet, Programme
+  unterschieben. Deshalb nur von Hand und mit Warnzeile, beim Start nie.
+- Ob GitHub `304`-Antworten ohne Anmeldung mitzählt, ist offen (laut Doku frei nur mit Token). Mit
+  Takt 300 s sind es höchstens 12 von 60 Abfragen je Stunde.

@@ -61,15 +61,15 @@ return {
   -- Internet
   ["netz-basis"] = {
     text = "Netzwerk-Grundlage (IP-Stack, Assistent, Werkzeug)", intern = true,
-    dateien = { "ipstack.lua", "ui.lua", "netzwerk.lua", "netzassistent.lua" },
+    dateien = { "ipstack.lua", "ui.lua", "netzwerk.lua", "netzassistent.lua", "cttp.lua" },
   },
   browser = {
     text = "Webbrowser", geraet = "computer",
-    dateien = { "browser.lua" }, braucht = { "netz-basis" },
+    dateien = { "browser.lua" }, braucht = { "netz-basis", "tls" },
   },
   mail = {
     text = "Mailprogramm", geraet = "computer",
-    dateien = { "mail.lua" }, braucht = { "netz-basis" },
+    dateien = { "mail.lua" }, braucht = { "netz-basis", "tls" },
   },
   router = {
     text = "Router mit automatischem Routing und Firewall",
@@ -85,11 +85,15 @@ return {
   },
   webserver = {
     text = "Webserver",
-    dateien = { "webserver.lua" }, braucht = { "netz-basis" },
+    dateien = { "webserver.lua" }, braucht = { "netz-basis", "tls" },
   },
   mailserver = {
     text = "Mailserver",
-    dateien = { "mailserver.lua" }, braucht = { "netz-basis" },
+    dateien = { "mailserver.lua" }, braucht = { "netz-basis", "tls" },
+  },
+  gitspiegel = {
+    text = "Git-Spiegel (Repo-Stand fuer Computer ohne HTTP)",
+    dateien = { "gitspiegel.lua" }, braucht = { "netz-basis", "tls" },
   },
 
   -- Enterprise-Infrastruktur (Bibliotheken, Clients, Server)
