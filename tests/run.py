@@ -54,6 +54,13 @@ SZENARIEN = {
         (2, "szenarien/server/smb.lua"),
         (3, "szenarien/desktop_client.lua"),
     ],
+    "tlsdienste": [
+        (0, "szenarien/server/dns.lua"),
+        (1, "szenarien/tlsdienste/ca_web.lua"),
+        (2, "szenarien/tlsdienste/mail_post.lua"),
+        (3, "szenarien/tlsdienste/mail_bahn.lua"),
+        (4, "szenarien/tlsdienste/client.lua"),
+    ],
 }
 
 PACKAGE_PATH = ("?;?.lua;?/init.lua;/rom/modules/main/?;/rom/modules/main/?.lua;"
