@@ -140,10 +140,11 @@ local function liesTabelle(pfad)
   f.close()
   return t
 end
--- lokale Kopie des Roaming-Profils: { cfg = {...}, offen = bool }
+-- lokale Kopie des Roaming-Profils: { stand, cfg = {...}, offen = bool }
 local function lokalesProfil(uid) return liesTabelle("/.profile/" .. uid .. ".cfg") or {} end
--- Profil auf dem Fileserver (mit der gerade aktiven Sitzung gelesen)
+-- Profil auf dem Fileserver (mit der gerade aktiven Sitzung gelesen): { stand, cfg }
 local function serverProfil(uid) return liesTabelle("/net/profiles/" .. uid .. "/desktop.cfg") end
+local function serverWert(sp, k) return type(sp) == "table" and type(sp.cfg) == "table" and sp.cfg[k] or nil end
 
 -- Einstellungsfenster: Farbe Nr. i (Reihenfolge wie in desktop.lua) anklicken.
 -- Die Beschriftung "Hintergrundfarbe:" steht im Fenster bei (2, 2).
@@ -163,9 +164,22 @@ end
 -- am DC, deshalb hier eine bereits beschriebene Karte mit bekanntem Schluessel.
 local karte = {}
 
+-- Der Desktop darf sich nur so oft beenden, wie der Test es erwartet
+-- (siehe "Fehler beim Start"); bis dahin startet er neu, danach bleibt er aus.
+local erlaubteEnden, desktopEnden = 0, 0
+
 parallel.waitForAny(function()
-  shell.run("/Apps/desktop.lua")
-  T.check("Desktop laeuft weiter", false, "desktop.lua hat sich beendet")
+  while true do
+    shell.run("/Apps/desktop.lua")
+    desktopEnden = desktopEnden + 1
+    if desktopEnden > erlaubteEnden then
+      T.check("Desktop laeuft weiter", false, "desktop.lua hat sich beendet")
+      return
+    end
+    if desktopEnden == erlaubteEnden then
+      while true do os.pullEventRaw() end
+    end
+  end
 end, function()
   T.lauf(function()
     -- Server und DNS hochfahren lassen
@@ -372,7 +386,7 @@ end, function()
       return l.cfg and l.cfg.hintergrund == colors.purple and l.offen == false
     end, 10), textutils.serialize(lokalesProfil("bob")))
     local sp = serverProfil("bob")
-    T.check("Profil: Fileserver hat die neue Farbe", sp and sp.hintergrund == colors.purple, textutils.serialize(sp))
+    T.check("Profil: Fileserver hat die neue Farbe", serverWert(sp, "hintergrund") == colors.purple, textutils.serialize(sp))
     T.check("Profil: Desktop zeigt die neue Farbe", warteBis(function() return hintergrund(colors.purple) end, 5), bildText())
 
     -- Fileserver weg: Aenderung bleibt lokal als "offen" stehen
@@ -386,7 +400,7 @@ end, function()
     -- Fileserver wieder da (hat noch lila); Sperren holt das Hochladen nach
     sp = nil
     warteBis(function() sp = serverProfil("bob"); return sp ~= nil end, 20)
-    T.check("Profil: Fileserver hat noch den alten Stand", sp and sp.hintergrund == colors.purple, textutils.serialize(sp))
+    T.check("Profil: Fileserver hat noch den alten Stand", serverWert(sp, "hintergrund") == colors.purple, textutils.serialize(sp))
     dauer = sperren(20)
     l = lokalesProfil("bob")
     T.check("Profil: beim Sperren hochgeladen", dauer ~= nil and l.offen == false,
@@ -394,7 +408,7 @@ end, function()
     okAdmin = adMod.login("admin", "admin123")
     sp = okAdmin and serverProfil("bob")
     T.check("Profil: Fileserver hat nach dem Sperren die neue Farbe (als Admin gelesen)",
-      sp and sp.hintergrund == colors.lime, textutils.serialize(sp))
+      serverWert(sp, "hintergrund") == colors.lime, textutils.serialize(sp))
     adMod.logout()
 
     -- Benutzerwechsel: alice bekommt nicht bobs Einstellungen. Danach bob
@@ -437,6 +451,95 @@ end, function()
     adMod.logout()
     T.check("Nach dem Sperren ueber das Menue sperrt ein Sitzungsende den Desktop",
       warteBis(function() return bildText():find("Desktop gesperrt", 1, true) ~= nil end, 10), bildText())
+
+    -- ===== Roaming-Profil: Stand, nur Benutzerwerte, kaputte Kopien =====
+    -- (Desktop ist gesperrt.) Serverprofil von bob als Admin lesen
+    adMod.login("admin", "admin123")
+    sp = serverProfil("bob")
+    adMod.logout()
+    local stand = type(sp) == "table" and tonumber(sp.stand) or nil
+    T.check("Profil: Fileserver speichert Stand und nur Hintergrund und Uhr",
+      stand ~= nil and stand > 0 and serverWert(sp, "hintergrund") == colors.lime
+      and serverWert(sp, "programme") == nil, textutils.serialize(sp))
+
+    -- Aeltere Aenderung offline (lokal offen) gegen neueren Stand am
+    -- Server: Der Server gewinnt, die lokale Kopie wird ersetzt
+    T.datei("/.profile/bob.cfg", { stand = (stand or 0) - 60000, offen = true,
+      cfg = { hintergrund = colors.red, uhr = "spiel" } })
+    T.check("Profil: bob angemeldet (aeltere offene Aenderung lokal)", anmelden("bob", "bobpw"))
+    local zeigt = warteBis(function() return hintergrund(colors.lime) end, 10)
+    l = lokalesProfil("bob")
+    T.check("Profil: neuerer Stand vom Fileserver gewinnt gegen aeltere lokale Aenderung",
+      zeigt and l.offen == false and (l.cfg or {}).hintergrund == colors.lime,
+      textutils.serialize(l) .. " " .. bildText())
+
+    -- Neuere Aenderung lokal: wird bei der Anmeldung hochgeladen. Fremde
+    -- Schluessel (Programmliste) zaehlen nicht - alice hat keine Kiosk-GPO,
+    -- ein fremdes Symbol waere bei ihr also sichtbar.
+    sperren(20)
+    T.datei("/.profile/alice.cfg", { stand = os.epoch("utc"), offen = true,
+      cfg = { hintergrund = colors.red, uhr = "echt",
+        programme = { { name = "Fremd", pfad = "/net/public/fremd.lua", farbe = colors.red } } } })
+    T.check("Profil: alice angemeldet (neuere offene Aenderung lokal)", anmelden("alice", "alicepw"))
+    zeigt = warteBis(function() return hintergrund(colors.red) end, 10)
+    T.check("Profil: neuere lokale Aenderung gilt, fremde Programmliste nicht",
+      zeigt and symbolZeile("Fremd") == nil and not startmenue():find("Fremd", 1, true), bildText())
+    l = lokalesProfil("alice")
+    T.check("Profil: neuere lokale Aenderung bei der Anmeldung hochgeladen", l.offen == false,
+      textutils.serialize(l))
+    sperren(20)
+    adMod.login("admin", "admin123")
+    sp = serverProfil("alice")
+    adMod.logout()
+    T.check("Profil: hochgeladen nur Hintergrund und Uhr",
+      serverWert(sp, "hintergrund") == colors.red and serverWert(sp, "uhr") == "echt"
+      and serverWert(sp, "programme") == nil, textutils.serialize(sp))
+
+    -- Kaputte lokale Kopie (falscher Typ, Funktionswert), angeblich neuer
+    -- und offen: Sie gilt nicht und ueberschreibt das Profil am Server nicht
+    T.datei("/.profile/alice.cfg", "{ stand = " .. os.epoch("utc") .. ", offen = true, "
+      .. "cfg = { hintergrund = \"x\", uhr = function() return \"echt\" end } }")
+    T.check("Profil: alice angemeldet (kaputte lokale Kopie)", anmelden("alice", "alicepw"))
+    zeigt = warteBis(function() return hintergrund(colors.red) end, 10)
+    l = lokalesProfil("alice")
+    T.check("Profil: kaputte lokale Kopie ignoriert - Profil vom Server gilt und ersetzt sie",
+      zeigt and taskleiste():find("[alice]", 1, true) ~= nil and l.offen == false
+      and (l.cfg or {}).hintergrund == colors.red, textutils.serialize(l) .. " " .. bildText())
+
+    -- Lokale Kopie nicht schreibbar (hier ein Ordner an ihrer Stelle, wie
+    -- bei voller Platte): Desktop laeuft weiter, das Profil kommt vom Server
+    sperren(20)
+    fs.delete("/.profile/bob.cfg")
+    fs.makeDir("/.profile/bob.cfg")
+    T.check("Profil: bob angemeldet (lokale Kopie nicht schreibbar)", anmelden("bob", "bobpw"))
+    zeigt = warteBis(function() return hintergrund(colors.lime) end, 10)
+    T.check("Profil: lokale Kopie nicht schreibbar - Desktop laeuft mit dem Profil vom Server",
+      zeigt and taskleiste():find("[bob]", 1, true) ~= nil, bildText())
+    fs.delete("/.profile/bob.cfg")
+
+    -- ===== Fehler beim Start: Die Sitzung darf nicht in der Shell bleiben =====
+    -- alice beendet den Desktop (letzter Eintrag im Startmenue), der Test
+    -- startet ihn neu. Dort scheitert nach der ersten Anmeldung die
+    -- GPO-Anwendung (Suchpfad nicht setzbar): Der Desktop endet - vorher muss
+    -- er abmelden, sonst stuende die Shell mit Token und Erneuerungs-Geheimnis
+    -- von alice da.
+    sperren(20)
+    T.check("Start-Fehler: alice angemeldet", anmelden("alice", "alicepw"))
+    local setPath = shell.setPath
+    shell.setPath = function() error("Testfehler: Suchpfad", 0) end
+    erlaubteEnden = 2
+    klick(2, H)
+    warteBis(function() return bildText():find("Sperren / Abmelden", 1, true) ~= nil end, 5)
+    taste(keys.up)
+    taste(keys.enter)
+    T.check("Start-Fehler: Desktop beendet und neu gestartet", warteBis(function()
+      return desktopEnden == 1 and sitzung() == nil and bildText():find("Enterprise Login", 1, true) ~= nil
+    end, 20), bildText())
+    tippe("alice"); warte(0.5); tippe("alicepw")
+    local ende = warteBis(function() return desktopEnden == 2 end, 20)
+    T.check("Start-Fehler: Desktop endet mit Fehlermeldung, Sitzung ist beendet",
+      ende and sitzung() == nil and bildText():find("Desktop-Fehler", 1, true) ~= nil, bildText())
+    shell.setPath = setPath
   end)
   warte(3600)
 end)

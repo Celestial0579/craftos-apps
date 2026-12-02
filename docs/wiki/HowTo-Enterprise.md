@@ -113,10 +113,17 @@ Benutzer statt dem Rechner:
 
 - Gespeichert wird sofort beim Ändern: auf dem Fileserver unter
   `/net/profiles/<benutzer>/desktop.cfg` und als Kopie auf dem Rechner.
+  Zum Profil gehören nur Hintergrund und Uhr – die Programme auf dem
+  Desktop bleiben Sache des Rechners.
 - Ist der Fileserver gerade nicht erreichbar, bleibt die Änderung lokal
-  und wird beim Sperren, Abmelden oder der nächsten Anmeldung hochgeladen.
+  und wird beim Sperren, Abmelden oder der nächsten Anmeldung hochgeladen –
+  außer, auf dem Fileserver liegt inzwischen eine neuere Änderung (z. B.
+  von einem anderen Rechner). Die neuere Änderung gewinnt.
 - Beim Anmelden gilt das Profil vom Fileserver; ohne Fileserver die lokale
   Kopie. Andere Benutzer am selben Rechner sehen es nicht.
+- Eine kaputte Profildatei wird ignoriert. Lässt sich gar kein Profil
+  laden, gelten die Einstellungen des Rechners und die Taskleiste zeigt
+  „Profilfehler“.
 - Fileserver oder DC weg? Sperren und Anmelden warten höchstens ein paar
   Sekunden (ca. 5 s) und machen dann ohne sie weiter.
 

@@ -31,7 +31,8 @@ netzwerk dns <name>          # Namensauflösung
 | Desktop sperrt mitten in der Arbeit | Anmeldung abgelaufen, Verlängerung ging nicht (DC nicht erreichbar, Konto deaktiviert, Passwort geändert, Karte gesperrt, Höchstdauer erreicht) | DC erreichbar? Neu anmelden |
 | Desktop sperrt jede Stunde | DC ohne TLS: dann keine Verlängerung | TLS einrichten (`tls_ca`) oder `erneuerungOhneTls = true` am DC |
 | `/net`: „Datei wird gerade verwendet“ | anderer Rechner hat sie offen | warten: offene Dateien werden spätestens nach `lockTtl` (Standard 60 s) frei, wenn der andere Rechner weg ist |
-| Einstellungen fehlen am anderen Rechner | Fileserver war beim Ändern nicht erreichbar | am ersten Rechner sperren oder neu anmelden – dann wird hochgeladen |
+| Einstellungen fehlen am anderen Rechner | Fileserver war beim Ändern nicht erreichbar | am ersten Rechner sperren oder neu anmelden – dann wird hochgeladen (außer, am Fileserver liegt schon eine neuere Änderung) |
+| Taskleiste zeigt „Profilfehler“ | Roaming-Profil ließ sich nicht laden | Rechner-Einstellungen gelten; Fileserver und `/net/profiles/<benutzer>/desktop.cfg` prüfen, neu anmelden |
 
 ## Router-Anzeige lesen
 

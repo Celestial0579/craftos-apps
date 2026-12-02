@@ -270,12 +270,14 @@ Weitere Admin-Operationen: `user_set_smartcard { uid, unlockOnly = true }` (ents
     5. Lock-Screen.
   - **Desktop beenden, Neu starten, Herunterfahren:** wie Auto-Lock, aber `token_revoke` sofort (höchstens 3 s).
   - **GPO-Anwendung:** Wendet `pathExtra`, `netDrives`, `lockdown` (inkl. Blockierung von `terminate` in Apps für Nicht-Admins und Filterung erlaubter Apps) und Roaming Profiles an.
-  - **Roaming-Profil** (GPO `roamingProfile = true`): Die Desktop-Einstellungen (`/.desktop.cfg`-Inhalt) gehören dann dem Benutzer:
-    - Server: `/net/profiles/<uid>/desktop.cfg` (Freigabe `profiles`, nur der Benutzer selbst und Domain Admins). Lokale Kopie: `/.profile/<uid>.cfg` als `{ cfg = {...}, offen = bool }`.
-    - **Speichern** (Einstellungen geändert): erst lokal mit `offen = true`, dann Upload (höchstens 5 s); klappt er, `offen = false`. Ob der Upload vollständig ist, prüft der Client über die Dateigröße.
-    - **Sperren/Abmelden:** Ist die lokale Kopie `offen`, wird der Upload nachgeholt (siehe Auto-Lock).
-    - **Anmelden:** Einstellungen des Rechners, darüber das Profil. Ist die lokale Kopie `offen`, gilt sie (und wird hochgeladen), sonst die Server-Kopie; ist der Server nicht erreichbar (höchstens 5 s), die lokale Kopie. Ein anderer Benutzer bekommt die Einstellungen des Rechners, nicht die seines Vorgängers.
+  - **Roaming-Profil** (GPO `roamingProfile = true`): Hintergrund und Uhr gehören dann dem Benutzer. Nur diese beiden Werte stehen im Profil und werden geprüft (`hintergrund` = eine der 16 Farben, `uhr` = `"echt"` oder `"spiel"`); die Programmliste bleibt Sache des Rechners und wird weder hochgeladen noch aus einem Profil übernommen.
+    - Server: `/net/profiles/<uid>/desktop.cfg` als `{ stand = <epoch_ms>, cfg = { hintergrund, uhr } }` (Freigabe `profiles`, nur der Benutzer selbst und Domain Admins). Lokale Kopie: `/.profile/<uid>.cfg` als `{ stand, cfg, offen = bool }`. `stand` ist der Zeitpunkt der letzten Änderung (`os.epoch("utc")`); ein Stand mehr als 60 s in der Zukunft zählt als 0.
+    - **Speichern** (Einstellungen geändert): neuer `stand`, erst lokal mit `offen = true`, dann Upload (höchstens 5 s). Gespeichert ist er erst, wenn `close` am Server klappt (siehe 4.3) – sonst bleibt dort das alte Profil. Danach `offen = false`, aber nur, wenn inzwischen keine neuere Änderung kam.
+    - **Abgleich beim Anmelden, Sperren und Abmelden:** Der neuere `stand` gewinnt. Eine `offen`e lokale Kopie wird nur hochgeladen, wenn der Server keinen neueren Stand hat; sonst gilt der Server und ersetzt die lokale Kopie.
+    - **Anmelden:** Einstellungen des Rechners, darüber das Profil aus dem Abgleich; ist der Server nicht erreichbar (höchstens 5 s), die lokale Kopie. Ein anderer Benutzer bekommt die Einstellungen des Rechners, nicht die seines Vorgängers.
+    - **Kaputte Profile** (nicht lesbar oder ein Wert ungültig) gelten nicht und überschreiben keine gute Kopie. Scheitert das Laden ganz, gelten die Einstellungen des Rechners, die Taskleiste zeigt „Profilfehler“, der Desktop läuft weiter. Alte Profile ohne `stand` werden gelesen (Server-Kopie mit Stand 0).
     - Ohne Roaming-Profil speichert der Desktop wie bisher nur in `/.desktop.cfg`.
+  - **Fehler im Desktop** (auch beim Start nach der ersten Anmeldung): Der Desktop meldet ab (wie „Desktop beenden“), bevor er mit „Desktop-Fehler“ endet – die Sitzung bleibt nie in der Shell zurück.
   - **UAC / Sudo-Dialog:** `_G.__ad_sudo(grund)` fragt Passwort oder Smartcard ab. Gültig sind der angemeldete Benutzer oder ein Domain Admin; die bestehende Sitzung bleibt unverändert.
 
 ---

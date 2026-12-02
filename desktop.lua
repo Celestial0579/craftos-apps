@@ -39,15 +39,48 @@ end
 local W, H = native.getSize()
 
 -- ================= Einstellungen =================
+-- Gueltige Werte: Hintergrund eine der 16 Farben, Uhr "echt" oder "spiel".
+-- Was nicht passt, wird ignoriert (sonst stuerzt das Zeichnen ab).
+local FARBEN = {}
+for _, v in pairs(colors) do
+  if type(v) == "number" then FARBEN[v] = true end
+end
+local PROFIL_WERTE = {
+  hintergrund = function(v) return FARBEN[v] == true end,
+  uhr = function(v) return v == "echt" or v == "spiel" end,
+}
+-- Nur die gueltigen Benutzerwerte aus t (Rest, z. B. "programme", faellt weg)
+local function profilWerte(t)
+  local w = {}
+  if type(t) ~= "table" then return w end
+  for k, gueltig in pairs(PROFIL_WERTE) do
+    if gueltig(t[k]) then w[k] = t[k] end
+  end
+  return w
+end
+
+-- Programmliste des Rechners: nur Eintraege mit Name und Pfad (Text)
+local function programmeAus(liste)
+  local erg = {}
+  if type(liste) ~= "table" then return erg end
+  for _, p in ipairs(liste) do
+    if type(p) == "table" and type(p.name) == "string" and type(p.pfad) == "string" then
+      erg[#erg + 1] = { name = p.name, pfad = p.pfad, farbe = FARBEN[p.farbe] and p.farbe or nil }
+    end
+  end
+  return erg
+end
+
 local cfg = { hintergrund = colors.cyan, uhr = "spiel", programme = {} }
-if fs.exists(KONFIG) then
+pcall(function()
   local f = fs.open(KONFIG, "r")
+  if not f then return end
   local t = textutils.unserialize(f.readAll() or "")
   f.close()
-  if type(t) == "table" then
-    for k, v in pairs(t) do cfg[k] = v end
-  end
-end
+  if type(t) ~= "table" then return end
+  for k, v in pairs(profilWerte(t)) do cfg[k] = v end
+  cfg.programme = programmeAus(t.programme)
+end)
 
 local function kopie(t) return textutils.unserialize(textutils.serialize(t)) end
 -- Einstellungen des Rechners. Mit Roaming-Profil (GPO) kommen die des
@@ -94,6 +127,7 @@ local zeichenTimer = nil
 local naechsteNr = 0
 local netz = nil           -- gemeinsamer IP-Stack (falls vorhanden)
 local netzFehler = nil
+local profilFehler = nil   -- Roaming-Profil liess sich nicht laden (Taskleiste)
 local angemeldetAls = nil  -- Benutzer der Desktop-Sitzung (bleibt beim Sperren bekannt)
 local uhrTimer = nil       -- Sekundentakt der Hauptschleife (Uhr, Ablauf-Pruefung)
 
@@ -154,8 +188,8 @@ local function programmListe()
     liste[#liste + 1] = { name = "Lua", farbe = colors.lightBlue, programm = "lua" }
   end
   for _, p in ipairs(cfg.programme or {}) do
-    if p.name and p.pfad and istErlaubt(p.name) then
-      liste[#liste + 1] = { name = p.name, farbe = p.farbe or colors.white, programm = p.pfad }
+    if type(p) == "table" and type(p.name) == "string" and type(p.pfad) == "string" and istErlaubt(p.name) then
+      liste[#liste + 1] = { name = p.name, farbe = FARBEN[p.farbe] and p.farbe or colors.white, programm = p.pfad }
     end
   end
   return liste
@@ -382,6 +416,7 @@ local function zeichneTaskleiste()
   elseif netzFehler then
     uhr = " Netzfehler |" .. uhr
   end
+  if profilFehler then uhr = " Profilfehler |" .. uhr end
   local s = adMod and adMod.getSession()
   if s and s.user then
     uhr = " [" .. tostring(s.user.uid) .. "] |" .. uhr
@@ -751,12 +786,18 @@ end
 -- Mit GPO roamingProfile gehoeren die Desktop-Einstellungen dem Benutzer.
 -- Sie liegen auf dem Server (/net/profiles/<uid>/desktop.cfg) und als Kopie
 -- lokal (/.profile/<uid>.cfg) fuer den Fall, dass der Server nicht erreichbar
--- ist. "offen" = Aenderungen, die noch nicht auf dem Server sind; sie werden
--- beim naechsten Speichern, Sperren, Abmelden oder Anmelden nachgeholt.
+-- ist. Zum Profil gehoeren nur Hintergrund und Uhr (profilWerte, geprueft);
+-- die Programmliste bleibt Sache des Rechners.
+--   Server: { stand, cfg }    lokal: { stand, cfg, offen }
+-- "stand" = Zeitpunkt der letzten Aenderung (os.epoch "utc"). Der neuere
+-- Stand gewinnt: Eine offline gemachte Aenderung ("offen" = noch nicht auf
+-- dem Server) wird beim naechsten Speichern, Sperren, Abmelden oder Anmelden
+-- nur hochgeladen, wenn der Server nichts Neueres hat.
 -- Jeder Serverzugriff hat ein Zeitlimit: Fehlt SMB oder der DC, haengt nichts.
 local PROFIL_ZEIT = 5      -- Sekunden fuer Laden bzw. Speichern
 local ABMELDE_ZEIT = 5     -- Sekunden fuer Profil + Datei-Locks beim Sperren/Abmelden
 local PROFIL_LOKAL = "/.profile"
+local profilStand = 0      -- Stand der Profilwerte, die gerade in cfg stehen
 
 local function roamingBenutzer()
   local s = adMod and smbMod and adMod.getSession()
@@ -767,43 +808,94 @@ end
 
 local function lokalerPfad(uid) return PROFIL_LOKAL .. "/" .. uid .. ".cfg" end
 
+-- Stand pruefen: Zahl, nicht in der Zukunft (sonst gewaenne eine
+-- manipulierte Kopie fuer immer)
+local function gueltigerStand(v)
+  v = tonumber(v)
+  if v and v >= 0 and v <= os.epoch("utc") + 60000 then return v end
+  return 0
+end
+
+-- Profil aus Text (Server oder lokale Kopie); nil, wenn unbrauchbar: nicht
+-- lesbar oder ein Wert ungueltig. Eine solche Kopie gilt nicht und
+-- ueberschreibt auch keine gute (egal, welchen Stand sie angibt).
+-- Alte Form ohne Stand: nur die Werte (Server) bzw. { cfg, offen } (lokal)
+-- - eine alte offene lokale Kopie gilt als neuer als ein altes Serverprofil.
+local function profilAusText(text)
+  local ok, t = pcall(textutils.unserialize, text or "")
+  if not ok or type(t) ~= "table" then return nil end
+  local werte = type(t.cfg) == "table" and t.cfg or t
+  for k, gueltig in pairs(PROFIL_WERTE) do
+    if werte[k] ~= nil and not gueltig(werte[k]) then return nil end
+  end
+  if werte == t then
+    return { stand = 0, cfg = profilWerte(t), offen = false }
+  end
+  local offen = t.offen == true
+  local stand = t.stand == nil and (offen and 1 or 0) or gueltigerStand(t.stand)
+  return { stand = stand, cfg = profilWerte(t.cfg), offen = offen }
+end
+
+-- Lokale Kopie lesen (nil, wenn keine oder kaputt)
 local function lokalesProfil(uid)
-  local p = lokalerPfad(uid)
-  if not fs.exists(p) then return nil end
-  local f = fs.open(p, "r")
-  if not f then return nil end
-  local t = textutils.unserialize(f.readAll() or "")
-  f.close()
-  if type(t) == "table" and type(t.cfg) == "table" then return t end
+  local ok, p = pcall(function()
+    local f = fs.open(lokalerPfad(uid), "r")
+    if not f then return nil end
+    local text = f.readAll()
+    f.close()
+    return profilAusText(text)
+  end)
+  return ok and p or nil
 end
 
-local function lokalSpeichern(uid, offen)
-  if not fs.exists(PROFIL_LOKAL) then fs.makeDir(PROFIL_LOKAL) end
-  local f = fs.open(lokalerPfad(uid), "w")
-  f.write(textutils.serialize({ cfg = cfg, offen = offen }))
-  f.close()
+-- Lokale Kopie schreiben. Rueckgabe false, wenn das nicht geht (z. B.
+-- Platte voll) - der Desktop laeuft trotzdem weiter.
+local function lokalSpeichern(uid, p)
+  return (pcall(function()
+    if not fs.exists(PROFIL_LOKAL) then fs.makeDir(PROFIL_LOKAL) end
+    local f = fs.open(lokalerPfad(uid), "w")
+    if not f then error("nicht schreibbar", 0) end
+    f.write(textutils.serialize({ stand = p.stand, cfg = profilWerte(p.cfg), offen = p.offen == true }))
+    f.close()
+  end))
 end
 
--- Laufen im aktuellen Kontext, das Zeitlimit setzt der Aufrufer
-local function aufServer(uid, text)
+-- Laufen im aktuellen Kontext, das Zeitlimit setzt der Aufrufer.
+-- Speichern erst mit close: Scheitert es, meldet close einen Fehler und
+-- auf dem Server bleibt das alte Profil.
+local function aufServer(uid, p)
   local dir = "/net/profiles/" .. uid
   if not fs.exists(dir) then fs.makeDir(dir) end
+  local text = textutils.serialize({ stand = p.stand, cfg = profilWerte(p.cfg) })
   local f, err = fs.open(dir .. "/desktop.cfg", "w")
   if not f then error(err or "Profil nicht schreibbar", 0) end
   f.write(text)
   f.close()
-  -- Schreibfehler meldet das Netzlaufwerk nicht: Groesse vergleichen
-  if fs.getSize(dir .. "/desktop.cfg") ~= #text then error("Profil unvollstaendig", 0) end
 end
 
+-- Profil vom Server; nil = keins vorhanden. Nicht lesbar: Fehler
 local function vomServer(uid)
   local p = "/net/profiles/" .. uid .. "/desktop.cfg"
   if not fs.exists(p) then return nil end
-  local f = fs.open(p, "r")
-  if not f then return nil end
-  local t = textutils.unserialize(f.readAll() or "")
+  local f, err = fs.open(p, "r")
+  if not f then error(err or "Profil nicht lesbar", 0) end
+  local text = f.readAll()
   f.close()
-  return type(t) == "table" and t or nil
+  return profilAusText(text)
+end
+
+-- Abgleich mit dem Server (im Zeitlimit): Ist die lokale Kopie offen und
+-- neuer als der Server (oder hat der Server keins), wird sie hochgeladen,
+-- sonst gilt der Server. Rueckgabe: das gueltige Profil (offen = false)
+-- oder nil, wenn es weder auf dem Server noch offen lokal eins gibt.
+local function abgleichen(uid, lokal)
+  local server = vomServer(uid)
+  if lokal and lokal.offen and (not server or lokal.stand > server.stand) then
+    aufServer(uid, lokal)
+    return { stand = lokal.stand, cfg = lokal.cfg, offen = false }
+  end
+  if server then server.offen = false end
+  return server
 end
 
 -- fn mit Zeitlimit; im Hauptprogramm laufen die Dienste (IP-Stack) weiter
@@ -819,10 +911,17 @@ end
 function profil.speichern()
   local uid = roamingBenutzer()
   if not uid then return false end
-  lokalSpeichern(uid, true)
-  local text = textutils.serialize(cfg)
-  if netzAufgabe(PROFIL_ZEIT, function() aufServer(uid, text) end) then
-    lokalSpeichern(uid, false)
+  local stand = math.max(os.epoch("utc"), profilStand + 1)
+  profilStand = stand
+  local p = { stand = stand, cfg = profilWerte(cfg), offen = true }
+  lokalSpeichern(uid, p)
+  if netzAufgabe(PROFIL_ZEIT, function() aufServer(uid, p) end) then
+    -- Nur als hochgeladen vermerken, wenn inzwischen keine neuere
+    -- Aenderung kam (z. B. aus einem zweiten Einstellungsfenster)
+    if profilStand == stand then
+      p.offen = false
+      lokalSpeichern(uid, p)
+    end
   end
   return true
 end
@@ -830,36 +929,32 @@ end
 -- Nach jeder Anmeldung: Einstellungen des Rechners, darueber das Profil
 function profil.laden()
   cfg = kopie(basisCfg)
+  profilStand = 0
+  profilFehler = nil
   local uid = roamingBenutzer()
   if not uid then return end
   local lokal = lokalesProfil(uid)
-  if lokal and lokal.offen then
-    -- Lokale Aenderungen sind neuer als der Server: nehmen und hochladen
-    for k, v in pairs(lokal.cfg) do cfg[k] = v end
-    local text = textutils.serialize(cfg)
-    if netzAufgabe(PROFIL_ZEIT, function() aufServer(uid, text) end) then
-      lokalSpeichern(uid, false)
-    end
-    return
-  end
-  local ok, t = netzAufgabe(PROFIL_ZEIT, function() return vomServer(uid) end)
-  local quelle = (ok and t) or (lokal and lokal.cfg)
+  local ok, p = netzAufgabe(PROFIL_ZEIT, function() return abgleichen(uid, lokal) end)
+  if ok and p then lokalSpeichern(uid, p) end
+  -- Ohne Server (oder ohne Profil dort) gilt die lokale Kopie
+  local quelle = (ok and p) or lokal
   if quelle then
-    for k, v in pairs(quelle) do cfg[k] = v end
+    for k, v in pairs(profilWerte(quelle.cfg)) do cfg[k] = v end
+    profilStand = quelle.stand
   end
-  if ok and t then lokalSpeichern(uid, false) end
 end
 
--- Beim Sperren und Abmelden: offene Aenderungen sichern und die Datei-Locks
--- freigeben - zusammen hoechstens ABMELDE_ZEIT Sekunden
+-- Beim Sperren und Abmelden: offene Aenderungen sichern (nur, wenn der
+-- Server nichts Neueres hat) und die Datei-Locks freigeben - zusammen
+-- hoechstens ABMELDE_ZEIT Sekunden
 function profil.sichern()
   if not (adMod and smbMod and adMod.getSession()) then return end
   local uid = roamingBenutzer()
   local lokal = uid and lokalesProfil(uid)
   netzAufgabe(ABMELDE_ZEIT, function()
     if lokal and lokal.offen then
-      local text = textutils.serialize(cfg)
-      if pcall(aufServer, uid, text) then lokalSpeichern(uid, false) end
+      local ok, p = pcall(abgleichen, uid, lokal)
+      if ok and p then lokalSpeichern(uid, p) end
     end
     smbMod.releaseAllLocks()
   end)
@@ -871,13 +966,22 @@ local function wendeGpoAn()
   if shell and type(gpo.pathExtra) == "table" then
     local p = shell.path()
     for _, extra in ipairs(gpo.pathExtra) do
-      if not (":" .. p .. ":"):find(":" .. extra .. ":", 1, true) then
+      if type(extra) == "string" and not (":" .. p .. ":"):find(":" .. extra .. ":", 1, true) then
         p = p .. ":" .. extra
       end
     end
     shell.setPath(p)
   end
-  profil.laden()
+  -- Ein Fehler beim Profil darf den Desktop nicht beenden (die Sitzung
+  -- bliebe sonst in der Shell aktiv): dann gelten die Rechner-Einstellungen
+  local ok, fehler = pcall(profil.laden)
+  if not ok then
+    cfg = kopie(basisCfg)
+    profilStand = 0
+    profilFehler = tostring(fehler)
+    netzFehler = "Profil: " .. tostring(fehler)
+  end
+  neuZeichnen = true
 end
 
 -- Modaler Login-/Lock-/UAC-Dialog, der Hintergrunddienste (ipstack) weiterpumpt.
@@ -1442,9 +1546,15 @@ local function hauptschleife()
 end
 
 netzStarten()
-enterpriseStarten()
-local ok, fehler = pcall(hauptschleife)
-if adAbmelden then adAbmelden() end
+-- Fehler beim Start (auch nach der ersten Anmeldung) wie Fehler in der
+-- Hauptschleife: Desktop endet, die Sitzung wird vorher beendet - sonst
+-- stuende die Shell mit Token und Erneuerungs-Geheimnis des Benutzers da
+local ok, fehler = pcall(enterpriseStarten)
+if ok then ok, fehler = pcall(hauptschleife) end
+if adAbmelden then pcall(adAbmelden) end
+-- Scheiterte schon das Abmelden: wenigstens lokal (das Token laeuft ab, das
+-- Erneuerungs-Geheimnis steht nur in der Sitzung)
+_G.__ad_session = nil
 if netz then netz.dienstStoppen() end
 term.redirect(native)
 native.setBackgroundColor(colors.black)
