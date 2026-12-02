@@ -74,6 +74,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | DHCP / DNS | Adressvergabe, Namensauflösung (A, CNAME, MX, SRV, TXT) |
 | CTTP (TCP 80) | Web: Seitenformat ccml mit Links, Farben, Formularen, Server-Skripten |
 | SMTP (25) / POP3 (110) | Mail, auch zwischen verschiedenen Domains |
+| TLS (`tls.lua`) | Verschlüsselung mit eigener CA und Sperrliste: CTTPS (443), SMTPS (465), POP3S (995), Enterprise-Dienste |
 
 | Programm | Aufgabe | Aufruf |
 |---|---|---|

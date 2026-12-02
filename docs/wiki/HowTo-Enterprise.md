@@ -145,12 +145,95 @@ geschützt.
    verbinden sich dann **nur noch** mit Servern, deren Zertifikat von deiner
    CA stammt und zum Namen passt.
 
-> Erst alle Server umstellen, dann die Clients. Ein Client mit
-> `tls_ca.pub` erreicht keinen Server ohne TLS mehr (gewollt: sonst könnte
-> ein Angreifer TLS einfach abschalten).
+> Erst alle Server umstellen, dann die Clients. Für AD, SMB und KI gilt:
+> Ein Client mit `tls_ca.pub` erreicht keinen dieser Server ohne TLS mehr
+> (gewollt: sonst könnte ein Angreifer TLS einfach abschalten).
 >
 > `/etc/tls_ca.key` verlässt **nie** den CA-Computer. Zertifikate gelten
-> ein Jahr.
+> ein Jahr. Auf eine Diskette im Tresor sichern: `/etc/tls_ca.key`,
+> `/etc/tls_ca.register` und `/etc/tls_ca.sperrliste`.
+
+### Web und Mail verschlüsseln
+
+Webserver und Mailserver bekommen ihr Zertifikat genauso:
+
+```
+tls_ca ausstellen /disk/shop.key shop.mc 10.1.1.10
+tls_ca ausstellen /disk/post.key mail.post.mc post.mc
+```
+
+Der Mailserver braucht beide Namen: `mail.<domain>` (so heißt er im
+MX-Eintrag) und die Domain selbst. Die Datei als `/etc/tls_server.key`
+ablegen und den Server neu starten:
+
+- **Webserver**: zusätzlich **CTTPS auf Port 443**. Der Browser zeigt dann
+  `cttps://shop.mc/` in der Adresszeile.
+- **Mailserver**: zusätzlich **SMTPS 465** und **POP3S 995**. Das
+  Mailprogramm zeigt `[TLS]` im Titel (`[offen]` = Server ohne TLS).
+  Mailserver stellen sich untereinander zuerst per SMTPS zu.
+
+Anders als bei AD, SMB und KI gibt es im Web und bei Mail auch Server ohne
+TLS. Darum gilt dort:
+
+| Adresse im Browser | Verhalten |
+|---|---|
+| `shop.mc/seite` | verschlüsselt, wenn der Server es kann, sonst Klartext |
+| `cttps://shop.mc/` | nur verschlüsselt, sonst Fehler |
+| `cttp://shop.mc/` | Klartext – außer der Server hatte schon einmal TLS |
+
+Wer einmal mit gültigem Zertifikat geantwortet hat, steht in
+**`/etc/tls_bekannt`** und wird von da an **nie mehr im Klartext**
+verbunden (wie HSTS im echten Internet). Hat ein Server sein Zertifikat
+dauerhaft verloren, seine Zeile dort löschen (`edit /etc/tls_bekannt`).
+
+Zertifikatsfehler (fremde CA, falscher Name, abgelaufen, gesperrt) führen
+**nie** zum Rückfall auf Klartext. Der Browser zeigt dann „Die Verbindung
+ist nicht vertrauenswürdig“.
+
+### Zertifikat sperren
+
+Ist ein Server-Schlüssel in falsche Hände geraten (Diskette verloren,
+Server übernommen), sperrt die CA ihn:
+
+```
+tls_ca liste                        # Nr., Status, Namen
+tls_ca sperren 3 Diskette verloren
+```
+
+Statt der Nr. gehen auch der Name (wenn er eindeutig ist) oder die
+Schlüsseldatei. Die CA schreibt die neue **Sperrliste** nach
+`/etc/tls_sperrliste` und auf eine eingelegte Diskette. Diese Datei auf
+einen oder mehrere Server kopieren, die viele besuchen (Domain Controller,
+Mailserver, Git-Spiegel), ebenfalls als `/etc/tls_sperrliste`.
+
+- Clients bekommen die Liste dort beim nächsten Verbindungsaufbau
+  automatisch mitgeschickt und lehnen den gesperrten Server ab. Als Server
+  geben sie die Liste genauso weiter.
+- Die Liste ist von der CA unterschrieben. Gefälschte, veränderte und
+  ältere Listen werden ignoriert.
+- Dem betroffenen Server danach ein neues Zertifikat ausstellen. Ein
+  Server mit gesperrtem Zertifikat warnt beim Start.
+- `tls_ca sperrliste` zeigt die Liste, `tls_ca sperrliste /disk/liste`
+  kopiert sie.
+
+### Messwerte
+
+Gemessen im Emulator (CraftOS-PC), Test `tlsdienste`:
+
+| Was | Zeit |
+|---|---|
+| Zufallsgenerator starten (einmal je Programm) | ca. 0,6 s |
+| Handshake | ca. 40 ms |
+| 3 Seiten über eine gehaltene Verbindung | ca. 9 ms |
+| 8000 Zeichen über eine gehaltene Verbindung, TLS / Klartext | 42 / 9 ms |
+
+Im Spiel ist alles deutlich langsamer: Lua läuft langsamer, und jedes
+TCP-Segment (512 Byte) wartet auf seine Bestätigung. TLS verdoppelt die
+Datenmenge (Hex-Kodierung). Browser und Mail halten Verbindungen deshalb
+offen, damit nicht jede Seite einen neuen Handshake braucht. Der
+Zufallsgenerator sammelt beim Start eine halbe Sekunde lang Entropie;
+mit Cryptographic Accelerator entfällt das. Server starten ihn schon
+beim Hochfahren.
 
 ## Firewall-Freigaben im Basis-Router
 
@@ -167,3 +250,8 @@ erlauben weiter tcp nach 10.1.1.12 port 8080
 - Operatoren und Spieler im Kreativmodus können Items (auch Karten) klonen.
 - Wer Zugriff auf den DC-Computer hat, hat Zugriff auf alles – DC
   einsperren (Claim/Schutz des Servers nutzen).
+- Eine Sperre wirkt bei einem Client erst, wenn er die neue Sperrliste hat
+  (von einem Server, der sie schon hat, oder per Diskette). Schon offene
+  Verbindungen laufen bis zum Schließen weiter.
+- Die Sperrliste fasst bis zu 500 Einträge. Abgelaufene Zertifikate fallen
+  beim nächsten Sperren heraus.

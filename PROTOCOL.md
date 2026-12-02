@@ -281,7 +281,9 @@ Saubere Trennung zwischen gemeinsamen Bibliotheken (`intern = true`), Client-Pak
 
 | Paketname | Typ | Dateien | Abhängigkeiten (`braucht`) |
 |---|---|---|---|
-| `ent-krypto` | intern | `ent_krypto.lua`, `ent_proto.lua` | – |
+| `ent-krypto` | intern | `ent_krypto.lua`, `ent_proto.lua` | `tls` |
+| `tls` | intern | `tls.lua`, `ccryptolib/*` | – |
+| `tls-ca` | Admin | `tls_ca.lua` | `tls` |
 | `ad-basis` | intern | `ad_client.lua` | `netz-basis`, `ent-krypto` |
 | `ad-dc` | Server | `ad_dc.lua`, `ad_admin.lua` | `netz-basis`, `ent-krypto` |
 | `smb-basis` | intern | `smb_client.lua` | `netz-basis`, `ent-krypto`, `ad-basis` |
@@ -290,3 +292,109 @@ Saubere Trennung zwischen gemeinsamen Bibliotheken (`intern = true`), Client-Pak
 | `smartcard-admin` | Admin | `smartcard_admin.lua` | `smartcard`, `ad-basis` |
 | `ai-client` | Client | `ai_client.lua`, `ai_chat.lua` | `netz-basis`, `ent-krypto`, `ad-basis` |
 | `ai-gateway` | Server | `ai_gateway.lua` | `netz-basis`, `ent-krypto` |
+
+`netz-basis` enthält zusätzlich `cttp.lua`; `browser`, `mail`, `webserver`
+und `mailserver` brauchen `tls`.
+
+---
+
+## 8. TLS (`tls.lua`, Protokoll `cctls1`)
+
+Ende-zu-Ende-Verschlüsselung über TCP mit eigener Root-CA (`tls_ca.lua`).
+Bausteine aus `ccryptolib`: X25519 (Schlüsseltausch), Ed25519
+(Unterschriften), ChaCha20-Poly1305 (Datensätze), BLAKE3 (Schlüsselableitung).
+
+### 8.1 Handshake
+Beide Handshake-Zeilen sind `textutils.serialize(t, { compact = true })` + `"\n"`.
+
+1. Client → Server: `{ v = "cctls1", pub = <X25519 hex>, rand = <32 Byte hex>, crl = <Nr. der eigenen Sperrliste, 0 = keine> }`
+2. Server → Client: `{ v = "cctls1", pub = <X25519 hex>, zert = { namen, pub, bis, sig }, sig = <Ed25519 hex>, crl = <Sperrliste> }`
+   - `zert.sig` = Ed25519 der CA über `"cctls1-cert:" .. namen (mit ",") .. ":" .. pub .. ":" .. bis`
+   - `sig` = Ed25519 mit dem Zertifikatsschlüssel über das Transkript
+     `cctls1|cPub|cRand|sPub|namen|zert.pub|zert.bis|zert.sig`
+   - `crl` nur, wenn der Server eine Sperrliste mit höherer Nummer hat als der Client meldet.
+3. Der Client übernimmt eine mitgeschickte Sperrliste (8.2), prüft das Zertifikat (CA-Unterschrift,
+   Ablauf, Sperre, Name) und die Transkript-Unterschrift.
+4. Schlüssel: `basis = BLAKE3keyed(BLAKE3(X25519-Geheimnis), Transkript)`,
+   `c2s = BLAKE3keyed(basis, "c2s")`, `s2c = BLAKE3keyed(basis, "s2c")`.
+
+Datensätze: `hex(tag16 .. ChaCha20-Poly1305(text))` + `"\n"`, höchstens 1024 Byte Klartext je
+Datensatz, Nonce = 4 Nullbytes + 8-Byte-Zähler je Richtung (kein Wiederholen, kein Umordnen).
+Ein manipulierter Datensatz beendet die Verbindung.
+
+Handshake-Zeilen werden nur eingelesen, wenn sie höchstens 128 KiB lang sind und nur aus
+`A-Z a-z 0-9`, Leerraum und `{ } = , " . - _ / : ;` bestehen. Ohne Klammern kann
+`textutils.unserialize` dabei keine Funktion anlegen oder aufrufen.
+
+### 8.2 Sperrliste
+```lua
+{ v = "cctls1-crl", nr = 3, zeit = <epoch-ms>,
+  gesperrt = { { pub = <Server-Schlüssel hex>, zeit = <epoch-ms>, bis = <Ablauf des Zertifikats>, grund = "..." }, ... },
+  sig = <Ed25519 der CA hex> }
+```
+- Unterschrieben wird `cctls1-crl|<nr>|<zeit>|<eintrag>;<eintrag>...` mit
+  `eintrag = pub,zeit,bis,grund` (sortiert, Zahlen ganzzahlig, `grund` nur `A-Z a-z 0-9 . - _ /` und Leerzeichen, max. 60 Zeichen).
+- Gesperrt wird der öffentliche Server-Schlüssel (`zert.pub`). `tls_ca` erzeugt für jedes Zertifikat
+  einen neuen Schlüssel, die Sperre trifft also genau ein Zertifikat.
+- Übernommen wird eine Liste nur mit gültiger CA-Unterschrift, höchstens 500 Einträgen und einer
+  **höheren** Nummer als die eigene.
+- Dateien: `/etc/tls_sperrliste` (alle Rechner), `/etc/tls_ca.sperrliste` (Hauptkopie der CA),
+  `/etc/tls_ca.register` (`sperrNr`: die Nummer läuft auch nach Verlust der Liste weiter).
+- Die Prüfung steckt in `tls.zertPruefen` und gilt damit für alle TLS-Verbindungen (auch AD, SMB, KI).
+
+### 8.3 Verbindungsregeln für Web und Mail (`tls.verbindeAuto`)
+| `opt.modus` | Verhalten |
+|---|---|
+| `auto` (Standard) | ohne `/etc/tls_ca.pub`: Klartext. Sonst TLS auf dem TLS-Port. Klartext nur, wenn der TLS-Port gar nicht antwortet (TCP-Fehler) **und** der Name nicht in `/etc/tls_bekannt` steht |
+| `tls` | nur TLS |
+| `klar` | nur Klartext |
+
+- Zertifikatsfehler beenden den Versuch immer (kein Rückfall).
+- Nach jedem erfolgreichen Handshake steht der Name in `/etc/tls_bekannt` (wie HSTS).
+- Rückgabe: `sock, { tls, zert, port, rueckfall }` oder `nil, fehler, art` (`ca`, `tcp`, `tls`).
+
+### 8.4 CTTP und CTTPS (`cttp.lua`)
+```
+GET /pfad?a=1 CTTP/1.0           CTTP/1.0 200 OK
+Host: shop.mc                    Inhalt-Typ: ccml | text | json
+Laenge: 0                        Laenge: 1234
+Verbindung: halten               Verbindung: halten
+                                 
+<Inhalt>                         <Inhalt>
+```
+- CTTP auf TCP 80, CTTPS = dasselbe über TLS auf TCP 443.
+- Formularfelder (`POST`) als `k=v&k2=v2`, Sonderzeichen als `%XX`. Anfrage-Inhalt max. 20000 Byte.
+- Status: 200, 304 Unveraendert, 400, 403, 404, 405, 500, 503.
+- `Verbindung: halten`: der Server wartet bis 15 s auf die nächste Anfrage (max. 100 je
+  Verbindung), der Client hält ungenutzte Verbindungen 10 s.
+- Adressen: `cttps://name/pfad` nur TLS; `cttp://name/pfad` Klartext, außer der Name steht in
+  `/etc/tls_bekannt`; `name/pfad` wie `tls.verbindeAuto` im Modus `auto`. Ein Name, dessen
+  TLS-Port gerade zu war, wird 5 Minuten lang direkt im Klartext gefragt (solange er nicht gemerkt ist).
+- Gehaltene Klartext-Verbindungen werden nur benutzt, wenn ohnehin Klartext gewählt ist.
+
+### 8.5 Mail über TLS
+- **SMTPS** TCP 465 und **POP3S** TCP 995: implizites TLS, danach dieselben Befehle wie SMTP/POP3.
+  Der Mailserver braucht ein Zertifikat für `mail.<domain>` und `<domain>`.
+- Zustellung an fremde Domains: MX abfragen, je Ziel `tls.verbindeAuto(ip, ziel, 25, 465, 10, { host = <MX-Name> })`.
+- `mail.lua`: Server über MX finden, POP3S/SMTPS bevorzugt; Titel `[TLS]` bzw. `[offen]`.
+- Mehrzeilige Antworten werden in einem `senden` geschickt (über TLS ein Datensatz statt einer je Zeile).
+
+### 8.6 Messwerte und Grenzen
+Emulator (CraftOS-PC 2.8.3), Test `tlsdienste`:
+
+| Was | Zeit |
+|---|---|
+| `random.initAuto` (Timing-Entropie, einmal je Programm; Server beim Lauschen) | ca. 590 ms |
+| X25519 Schlüssel / Austausch | 1,4 / 5,8 ms |
+| Ed25519 unterschreiben / prüfen | 2,6 / 8,2 ms |
+| ChaCha20-Poly1305 je KiB | 0,7 ms |
+| Handshake gesamt (zweiter und weitere) | ca. 40 ms |
+| 3 CTTPS-Seiten über gehaltene Verbindung | ca. 9 ms |
+| 8000 Zeichen über gehaltene Verbindung, TLS / Klartext | 42 / 9 ms |
+
+- Im Spiel deutlich langsamer (Cobalt-Interpreter; jedes TCP-Segment von 512 Byte wartet auf seine
+  Bestätigung). Hex verdoppelt die Datenmenge; Base64-Datensätze wären eine mögliche Verbesserung.
+- Erster Kontakt: Kann ein Angreifer den TLS-Port blockieren (Pakete verwerfen), fällt `auto` beim
+  allerersten Kontakt auf Klartext zurück. Danach schützt `/etc/tls_bekannt`. Wer sicher gehen will,
+  schreibt `cttps://` oder trägt den Namen vorab in `/etc/tls_bekannt` ein.
+- Eine Sperre wirkt erst, wenn der Client die neue Liste hat. Offene Verbindungen laufen weiter.

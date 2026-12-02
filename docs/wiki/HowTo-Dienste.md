@@ -41,6 +41,9 @@ Spart Wege und funktioniert auch, wenn das Backbone weg ist:
 - Seiten liegen in `/www` (`.ccml`, `.txt`, `.lua` für Server-Skripte).
 - Beim ersten Start wird eine Beispielseite mit Gästebuch angelegt.
 - Aufrufen: `browser shop.mc`
+- Mit Zertifikat (`/etc/tls_server.key`) zusätzlich verschlüsselt als
+  **CTTPS auf Port 443**, siehe [HowTo: Enterprise](HowTo-Enterprise),
+  Abschnitt „Web und Mail verschlüsseln“.
 
 ## Mailserver
 
@@ -49,6 +52,9 @@ Spart Wege und funktioniert auch, wenn das Backbone weg ist:
 - *Offen*: jeder legt sich im Mailprogramm selbst ein Konto an.
 - *Zu*: Konten am Server: `mailserver post.mc konto <name> <passwort>`.
 - Mail zwischen Domains läuft über MX-Einträge im DNS.
+- Mit Zertifikat für `mail.post.mc` und `post.mc` zusätzlich **SMTPS 465**
+  und **POP3S 995**. Zwischen Mailservern wird dann verschlüsselt
+  zugestellt, wo der andere Server es kann.
 
 ## Firewall-Freigaben
 
@@ -58,8 +64,11 @@ braucht eine Freigabe im **Basis-Router** (`/etc/firewall.cfg`):
 
 ```
 erlauben weiter tcp nach 10.1.1.10 port 80     # Web
+erlauben weiter tcp nach 10.1.1.10 port 443    # Web verschlüsselt (CTTPS)
 erlauben weiter tcp nach 10.1.1.20 port 25     # Mail (SMTP)
+erlauben weiter tcp nach 10.1.1.20 port 465    # Mail verschlüsselt (SMTPS)
 erlauben weiter tcp nach 10.1.1.20 port 110    # Mail (Abruf)
+erlauben weiter tcp nach 10.1.1.20 port 995    # Mail-Abruf verschlüsselt (POP3S)
 erlauben weiter udp nach 10.1.0.53 port 53     # eigener DNS
 ```
 
@@ -85,7 +94,9 @@ standard <ein|weiter> <erlauben|sperren>
 | UDP 53 | DNS |
 | UDP 67 | DHCP |
 | TCP 80 | Web (CTTP) |
+| TCP 443 | Web verschlüsselt (CTTPS) |
 | TCP 25 / 110 | Mail (SMTP / POP3) |
+| TCP 465 / 995 | Mail verschlüsselt (SMTPS / POP3S) |
 | UDP+TCP 179 | Routing (Hello / Sitzungen) |
 | TCP 389 | AD Domain Controller |
 | TCP 445 | SMB-Fileserver |
