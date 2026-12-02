@@ -208,8 +208,15 @@ end
 ip.starte(function()
   if ip.cfg.dhcp and not ip.meineIp() then printError("Keine IP-Adresse."); return end
   print("Webserver " .. name .. " auf " .. ip.meineIp() .. ":" .. port .. " (Strg+T beendet)")
-  local ok, fehler = ip.dnsEintragen(name)
-  if ok then print("Im DNS eingetragen.") else printError("DNS: " .. tostring(fehler)) end
+  ip.prozess(function()
+    local ok, fehler
+    for _ = 1, 30 do          -- bis zu 60 s wiederholen
+      ok, fehler = ip.dnsEintragen(name)
+      if ok then print("Im DNS eingetragen."); return end
+      sleep(2)
+    end
+    printError("DNS: " .. tostring(fehler))
+  end, "dns-reg")
   local l = ip.tcpLausche(port)
   while true do
     local s = l:annehmen()
