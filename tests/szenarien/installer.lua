@@ -549,6 +549,13 @@ local function ohneListe()
     bildText(win))
   nichtsGemerkt("Tippfehler")
 
+  -- update version aktuell: beim Updater mit Git-Spiegel ein Befehl (Stand
+  -- merken, ohne Auswahl noch kein Abgleich), hier sonst unbekannt
+  win = fenster(51, 19, true)
+  erg = lauf(win, function() end, "/Apps/update.lua", "version", "aktuell")
+  keineListe("update version aktuell", win, erg)
+  nichtsGemerkt("update version aktuell")
+
   win = fenster(200, 60, true)
   erg = lauf(win, function() end, "/Apps/update.lua", "liste", "text")
   local ok, fehlt = textListe(win, {})
