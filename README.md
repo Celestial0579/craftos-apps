@@ -20,7 +20,8 @@ schaltet das ab).
 
 | Befehl | Wirkung |
 |---|---|
-| `update liste` | alle Pakete, `[x]` = installiert |
+| `update liste` | Pakete ansehen und an-/abwählen, `[x]` = installiert |
+| `update liste text` | Pakete nur auflisten, ohne Eingabe (für Skripte) |
 | `update installiere holz bergbau` | Pakete dazunehmen |
 | `update entferne holz` | Paket entfernen |
 | `update installiere alles` | alles |
@@ -28,6 +29,13 @@ schaltet das ab).
 | `update aufraeumen` | alte Kopien im Hauptverzeichnis löschen |
 | `update quelle [auto\|github\|spiegel [name]]` | woher laden (Standard `auto`: erst Git-Spiegel, dann GitHub) |
 | `update version [commit\|aktuell]` | Versionen auf dem Git-Spiegel, alten Stand festhalten, zurück zum neuesten |
+
+Die Auswahl beim ersten Start und bei `update liste` ist eine Liste zum
+Ankreuzen. Blättern geht mit Pfeiltasten, Bild auf/ab, Pos1/Ende oder dem
+Mausrad. Leertaste oder Klick schaltet ein Paket um, `A` wählt alle bzw.
+keine, Enter übernimmt. `install holz`, `update installiere`, `update entferne`
+und `update test` fragen nie: Auf einem neuen Gerät beginnen sie mit einer
+leeren Auswahl, `install` und `installiere` nehmen nur die genannten Pakete.
 
 Kurzform für neue Geräte: `wget …/install.lua install`, dann
 `install holz` (holt den Updater und installiert das Paket).

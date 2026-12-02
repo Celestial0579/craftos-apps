@@ -163,7 +163,7 @@ local function test()
 
   sp:suche("Hallo-Programm")
   update("quelle", "klartext", "an")
-  aus = update("liste")
+  aus = update("liste", "text")   -- update liste ist eine Auswahlliste; "text" gibt nur aus
   T.check("update quelle klartext an: Paketliste vom Spiegel ohne TLS", enthaelt(aus, "hallo - Hallo-Programm"),
     kurz(aus))
   T.check("Klartext: Warnzeile, sobald der Spiegel ohne TLS antwortet",

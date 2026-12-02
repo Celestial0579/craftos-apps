@@ -6,7 +6,8 @@
 -- Danach reicht ueberall:  update
 --
 --   update                    - gewaehlte Pakete abgleichen
---   update liste              - alle Pakete anzeigen (x = installiert)
+--   update liste              - Pakete ansehen und an-/abwaehlen (x = installiert)
+--   update liste text         - Pakete nur ausgeben, ohne Eingabe (fuer Skripte)
 --   update installiere <p..>  - Pakete dazunehmen (Abhaengigkeiten kommen mit)
 --   update entferne <p..>     - Pakete wieder entfernen
 --   update installiere alles  - alles
@@ -19,8 +20,11 @@
 --   update version <commit>   - diesen Stand festhalten (zurueck auf eine alte Version)
 --   update version aktuell    - wieder dem neuesten Stand folgen
 --
--- Beim ersten Start fragt der Updater, welche Pakete dieser Computer bzw.
--- diese Turtle braucht, und schlaegt passende vor. Geladen werden nur die
+-- Beim ersten Start (update ohne Befehl oder update liste) fragt der
+-- Updater, welche Pakete dieser Computer bzw. diese Turtle braucht, und
+-- schlaegt passende vor. installiere, entferne und test fragen nie, auf
+-- einem neuen Geraet beginnen sie mit leerer Auswahl; ein unbekannter Befehl
+-- aendert dort nichts. Geladen werden nur die
 -- gewaehlten Pakete samt ihren Abhaengigkeiten (Paketliste: pakete.lua im
 -- Repo). Er loescht nur Dateien, die er selbst installiert hat - eigene
 -- Programme in /Apps bleiben. Einstellungen und Spielstaende liegen
@@ -129,6 +133,202 @@ local QUELLE  = (cfg.quelle == "github" or cfg.quelle == "spiegel") and cfg.quel
 local CA_DA   = fs.exists("/etc/tls_ca.pub")
 -- Klartext zum Spiegel nur, solange es keine CA gibt: mit CA immer TLS
 local KLARTEXT = cfg.klartext == true and not CA_DA
+
+-- ================= Auswahlliste =================
+-- Liste zum Ankreuzen, eine Zeile je Eintrag (auf Bildschirmbreite gekuerzt).
+-- Kopfzeile (Frage) und Fusszeile (Tasten) bleiben stehen, dazwischen rollt
+-- die Liste: Pfeil hoch/runter, Bild auf/ab, Pos1/Ende, Mausrad. Leertaste
+-- oder Klick auf eine Zeile schaltet um, A waehlt alle bzw. keine, Enter
+-- uebernimmt. Passt die Liste nicht, steht rechts eine Bildlaufleiste
+-- (anklicken oder ziehen). Geht ohne Farbe und ohne Maus; Strg+T bricht ab.
+--   eintraege = { { name = "holz", text = "Holzfaeller ..." }, ... }
+--   gewaehlt  = vorausgewaehlte Namen
+-- Rueckgabe: gewaehlte Namen in Listenreihenfolge.
+local function auswahlListe(frage, eintraege, gewaehlt, enterText)
+  local n = #eintraege
+  local an = {}
+  for _, name in ipairs(gewaehlt) do an[name] = true end
+  -- ohne Farbe nur Schwarz und Weiss: Cursorzeile und Schieber invertiert
+  local farbig = term.isColor()
+  local KOPF     = farbig and colors.blue or colors.black
+  local FUSS     = farbig and colors.gray or colors.black
+  local CURSOR   = farbig and colors.yellow or colors.white
+  local BAHN     = farbig and colors.gray or colors.black
+  local SCHIEBER = farbig and colors.lightGray or colors.white
+  local hilfeLang = "Leertaste=an/aus  A=alle/keine  Enter=" .. enterText
+  local hilfeKurz = "Leer=an/aus A=alle Enter=" .. enterText
+  local namenBreite = 0
+  for _, e in ipairs(eintraege) do namenBreite = math.max(namenBreite, #e.name) end
+
+  local pos, oben = 1, 1   -- Eintrag unter dem Cursor, erster sichtbarer Eintrag
+  local ziehen = false     -- Maustaste haelt die Bildlaufleiste
+  local bild               -- Aufteilung des Bildschirms, bei jedem Zeichnen neu
+
+  -- Text auf Zeilen der Breite b verteilen (zu lange Woerter werden geteilt)
+  local function umbrechen(text, b)
+    b = math.max(1, b)
+    local zeilen, z = {}, ""
+    for wort in text:gmatch("%S+") do
+      if z ~= "" and #z + 1 + #wort <= b then
+        z = z .. " " .. wort
+      else
+        if z ~= "" then zeilen[#zeilen + 1] = z end
+        while #wort > b do zeilen[#zeilen + 1] = wort:sub(1, b); wort = wort:sub(b + 1) end
+        z = wort
+      end
+    end
+    if z ~= "" then zeilen[#zeilen + 1] = z end
+    return zeilen
+  end
+
+  local function aufteilen()
+    local w, h = term.getSize()
+    local kopf = umbrechen(frage, w)
+    local fuss = #hilfeLang <= w and { hilfeLang } or umbrechen(hilfeKurz, w)
+    if #kopf + #fuss >= h then   -- zu niedrig: je eine Zeile, notfalls keine
+      kopf, fuss = { frage }, { hilfeKurz }
+      if h < 3 then fuss = {} end
+      if h < 2 then kopf = {} end
+    end
+    local zeilen = h - #kopf - #fuss
+    local leiste = n > zeilen and w > 1
+    bild = { w = w, h = h, kopf = kopf, fuss = fuss, y0 = #kopf + 1, zeilen = zeilen,
+             leiste = leiste, breite = leiste and w - 1 or w }
+  end
+
+  -- Cursor in der Liste halten, Ausschnitt folgt dem Cursor
+  local function begrenzen()
+    pos = math.max(1, math.min(n, pos))
+    if pos < oben then oben = pos end
+    if pos > oben + bild.zeilen - 1 then oben = pos - bild.zeilen + 1 end
+    oben = math.max(1, math.min(math.max(1, n - bild.zeilen + 1), oben))
+  end
+
+  -- Mausrad: Ausschnitt verschieben, Cursor bleibt im Bild
+  local function rollen(d)
+    oben = math.max(1, math.min(math.max(1, n - bild.zeilen + 1), oben + d))
+    pos = math.max(oben, math.min(oben + bild.zeilen - 1, pos))
+  end
+
+  -- Schieber der Bildlaufleiste: Lage (0 = oben), Laenge, Spielraum, groesstes oben-1
+  local function schieber()
+    local z = bild.zeilen
+    local laenge = math.max(1, math.min(z - 1, math.floor(z * z / n + 0.5)))
+    local frei, maxOben = z - laenge, n - z
+    return math.floor((oben - 1) * frei / maxOben + 0.5), laenge, frei, maxOben
+  end
+
+  -- Klick oder Ziehen auf der Leiste: Schieber mittig unter den Zeiger
+  local function leisteSetzen(y)
+    local _, laenge, frei, maxOben = schieber()
+    local lage = math.max(0, math.min(frei, y - bild.y0 - math.floor(laenge / 2)))
+    oben = frei > 0 and 1 + math.floor(lage * maxOben / frei + 0.5) or 1
+    pos = math.max(oben, math.min(oben + bild.zeilen - 1, pos))
+  end
+
+  local function umschalten(i)
+    if eintraege[i] then an[eintraege[i].name] = not an[eintraege[i].name] end
+  end
+
+  local function zeile(y, text, vorne, hinten, breite)
+    term.setCursorPos(1, y)
+    term.setTextColor(vorne)
+    term.setBackgroundColor(hinten)
+    if #text < breite then text = text .. string.rep(" ", breite - #text) end
+    term.write(text:sub(1, breite))
+  end
+
+  local function zeichnen()
+    aufteilen()
+    begrenzen()
+    local b = bild
+    for i, t in ipairs(b.kopf) do zeile(i, t, colors.white, KOPF, b.w) end
+    local spalte = math.min(namenBreite, math.floor((b.breite - 4) / 2))
+    for r = 0, b.zeilen - 1 do
+      local e = eintraege[oben + r]
+      local text = (n == 0 and r == 0) and "(leer)" or ""
+      if e then
+        text = (an[e.name] and "[x] " or "[ ] ") .. e.name
+          .. string.rep(" ", spalte - #e.name) .. " " .. (e.text or "")
+      end
+      if e and oben + r == pos then
+        zeile(b.y0 + r, text, colors.black, CURSOR, b.breite)
+      else
+        zeile(b.y0 + r, text, colors.white, colors.black, b.breite)
+      end
+    end
+    if b.leiste then
+      local lage, laenge = schieber()
+      term.setTextColor(colors.white)
+      for r = 0, b.zeilen - 1 do
+        term.setCursorPos(b.w, b.y0 + r)
+        if r >= lage and r < lage + laenge then
+          term.setBackgroundColor(SCHIEBER); term.write(" ")
+        else
+          term.setBackgroundColor(BAHN); term.write(farbig and " " or "|")
+        end
+      end
+    end
+    for i, t in ipairs(b.fuss) do zeile(b.h - #b.fuss + i, t, colors.white, FUSS, b.w) end
+  end
+
+  -- Bildschirm sauber hinterlassen, Cursor blinkt danach wie vorher
+  local blinkBekannt, blinkVorher = pcall(term.getCursorBlink)
+  local function schluss()
+    term.setTextColor(colors.white)
+    term.setBackgroundColor(colors.black)
+    term.clear()
+    term.setCursorPos(1, 1)
+    if blinkBekannt then term.setCursorBlink(blinkVorher == true) end
+  end
+
+  term.setCursorBlink(false)
+  while true do
+    zeichnen()
+    local ev, a, b, c = os.pullEventRaw()
+    if ev == "terminate" then
+      schluss()
+      error("Terminated", 0)
+    elseif ev == "key" then
+      local seite = math.max(1, bild.zeilen - 1)
+      -- Enter nur frisch gedrueckt: eine noch gehaltene Taste vom Start zaehlt nicht
+      if (a == keys.enter or a == keys.numPadEnter) and not b then break
+      elseif a == keys.up then pos = pos - 1
+      elseif a == keys.down then pos = pos + 1
+      elseif a == keys.pageUp then pos = pos - seite
+      elseif a == keys.pageDown then pos = pos + seite
+      elseif a == keys.home then pos = 1
+      elseif a == keys["end"] then pos = n
+      elseif a == keys.space then umschalten(pos)
+      end
+    elseif ev == "char" and (a == "a" or a == "A") then
+      local alle = n > 0
+      for _, e in ipairs(eintraege) do if not an[e.name] then alle = false end end
+      for _, e in ipairs(eintraege) do an[e.name] = not alle end
+    elseif ev == "mouse_scroll" then
+      rollen(a)
+    elseif ev == "mouse_click" or ev == "mouse_drag" then
+      local x, y = b, c
+      if ev == "mouse_click" then
+        ziehen = bild.leiste and x == bild.w and y >= bild.y0 and y < bild.y0 + bild.zeilen
+      end
+      if ziehen and bild.leiste then
+        leisteSetzen(y)
+      elseif ev == "mouse_click" and a == 1 and y >= bild.y0 and y < bild.y0 + bild.zeilen
+          and eintraege[oben + y - bild.y0] then
+        pos = oben + y - bild.y0
+        umschalten(pos)
+      end
+    elseif ev == "mouse_up" then
+      ziehen = false
+    end
+  end
+  schluss()
+
+  local t = {}
+  for _, e in ipairs(eintraege) do if an[e.name] then t[#t + 1] = e.name end end
+  return t
+end
 
 -- ================= Suchpfad und Autostart =================
 local PFAD_SKRIPT = [[
@@ -431,6 +631,37 @@ local function haupt(ip)
     return t
   end
 
+  -- Auswahlliste mit allen sichtbaren Paketen; nennt danach die gewaehlten
+  local function paketListe(frage, gewaehlt, enterText)
+    local eintraege = {}
+    for _, n in ipairs(sichtbarePakete()) do
+      eintraege[#eintraege + 1] = { name = n, text = pakete[n].text }
+    end
+    local t = auswahlListe(frage, eintraege, gewaehlt, enterText)
+    if #t > 0 then print("Gewaehlt: " .. table.concat(t, ", ")) end
+    return t
+  end
+
+  -- update liste text: Pakete nur ausgeben wie frueher (fuer Skripte und Logs)
+  local function paketText(gewaehlt)
+    local an = {}
+    for _, n in ipairs(gewaehlt) do an[n] = true end
+    for _, n in ipairs(sichtbarePakete()) do
+      print((an[n] and "[x] " or "[ ] ") .. n .. " - " .. (pakete[n].text or ""))
+    end
+    print("Dazunehmen: update installiere <paket>, entfernen: update entferne <paket>")
+  end
+
+  -- Befehle, die bis hierher kommen (auto endet vorher). Andere Woerter sind
+  -- Tippfehler. NUR_ANZEIGE (und liste text) gleicht nicht ab und merkt sich
+  -- beim ersten Start keine Auswahl, damit "update" danach noch fragt.
+  local BEFEHLE = { liste = true, installiere = true, entferne = true, test = true, aufraeumen = true, leise = true,
+                    version = true }
+  local NUR_ANZEIGE = { test = true, aufraeumen = true, version = true }
+  local listeText = befehl == "liste" and args[2] == "text"
+
+  -- Rueckgabe: Auswahl, dazu true, wenn die Liste gezeigt wurde;
+  -- nil bei einem unbekannten Befehl auf einem neuen Geraet
   local function ersteAuswahl()
     -- Umstieg vom alten Updater (alles installiert): behalten, was da ist
     if next(stand) then
@@ -443,26 +674,13 @@ local function haupt(ip)
       print("Umstellung auf Pakete: behalte " .. #t .. " Pakete (update liste / update entferne ...).")
       return t
     end
-    if leise then return {} end
-    local namen = sichtbarePakete()
-    local vor = vorschlag()
-    local istVor = {}
-    for _, n in ipairs(vor) do istVor[n] = true end
-    print("Welche Pakete braucht " .. (turtle and "diese Turtle" or "dieser Computer") .. "?")
-    for i, n in ipairs(namen) do
-      print(string.format("%2d %s %-13s %s", i, istVor[n] and "*" or " ", n, pakete[n].text or ""))
-    end
-    print("Nummern mit Leerzeichen, Enter = Vorschlag (*), 'alle' = alles:")
-    write("> ")
-    local eingabe = read()
-    if eingabe == "" then return vor end
-    if eingabe:lower() == "alle" then return namen end
-    local t = {}
-    for z in eingabe:gmatch("%d+") do
-      local n = namen[tonumber(z)]
-      if n then t[#t + 1] = n end
-    end
-    return t
+    -- Tippfehler wie "update instaliere holz": nichts merken, nichts abgleichen
+    if befehl and not BEFEHLE[befehl] then return nil end
+    -- Gefragt wird nur bei "update" ohne Befehl und bei "update liste".
+    -- installiere/entferne/test, leise, liste text beginnen leer und warten nie.
+    if befehl and (befehl ~= "liste" or listeText) then return {} end
+    local frage = "Welche Pakete braucht " .. (turtle and "diese Turtle" or "dieser Computer") .. "?"
+    return paketListe(frage, vorschlag(), "installieren"), true
   end
 
   local function enthaelt(liste, x)
@@ -470,9 +688,19 @@ local function haupt(ip)
     return false
   end
 
+  local gefragt = false   -- Auswahlliste lief in diesem Aufruf schon
   if not auswahl then
-    auswahl = ersteAuswahl()
-    speichere(AUSWAHL, auswahl)
+    auswahl, gefragt = ersteAuswahl()
+    if not auswahl then
+      printError("Unbekannter Befehl: " .. befehl .. " - nichts geaendert.")
+      print("Moeglich: update, update liste, update installiere <paket>, update entferne <paket>, update test")
+      return
+    end
+    -- Nur-Anzeige-Befehle merken sich nichts: der naechste Start ohne Befehl fragt dann noch
+    if not (NUR_ANZEIGE[befehl] or listeText) then speichere(AUSWAHL, auswahl) end
+    -- update version ohne Auswahl: Stand ist gemerkt, abgeglichen wird erst
+    -- mit der Auswahl beim naechsten "update"
+    if befehl == "version" then print("Pakete waehlen und abgleichen: update"); return end
   end
 
   if befehl == "installiere" or befehl == "entferne" then
@@ -491,12 +719,24 @@ local function haupt(ip)
     speichere(AUSWAHL, auswahl)
   end
 
-  if befehl == "liste" then
-    for _, n in ipairs(sichtbarePakete()) do
-      print((enthaelt(auswahl, n) and "[x] " or "[ ] ") .. n .. " - " .. (pakete[n].text or ""))
-    end
-    print("Dazunehmen: update installiere <paket>, entfernen: update entferne <paket>")
+  -- Liste zum Ansehen und Aendern: Enter speichert und gleicht gleich ab, ohne
+  -- Aenderung endet es hier. Direkt nach der ersten Auswahl nicht noch einmal.
+  -- "update liste text" gibt die Pakete nur aus und aendert nichts.
+  if listeText then
+    paketText(auswahl)
     return
+  end
+  if befehl == "liste" and not gefragt then
+    local neu = paketListe("Pakete ([x] = installiert)", auswahl, "uebernehmen")
+    -- Namen, die nicht (mehr) in der Liste stehen, nicht stillschweigend verwerfen
+    for _, n in ipairs(auswahl) do
+      if not pakete[n] or pakete[n].intern then neu[#neu + 1] = n end
+    end
+    local gleich = #neu == #auswahl
+    for _, n in ipairs(neu) do if not enthaelt(auswahl, n) then gleich = false end end
+    if gleich then print("Keine Aenderung."); return end
+    auswahl = neu
+    speichere(AUSWAHL, auswahl)
   end
 
   -- Pakete samt Abhaengigkeiten aufloesen -> Dateien
@@ -628,7 +868,7 @@ local function haupt(ip)
       .. (fehlgeschlagen > 0 and (", " .. fehlgeschlagen .. " Fehler") or "") .. ".")
   end
   if not leise and #auswahl == 0 then
-    print("Noch keine Pakete gewaehlt: update liste, dann update installiere <paket>.")
+    print("Noch keine Pakete gewaehlt - auswaehlen mit: update liste")
   end
 end
 
