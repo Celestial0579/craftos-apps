@@ -321,6 +321,38 @@ local function test()
     and lies("/Apps/lib/gruss.lua") == gh.b["lib/gruss.lua"], kurz(aus))
   update("version", "aktuell")
 
+  -- Commit mit Zeit weit in der Zukunft (Uhr des Committers geht vor): wird
+  -- installiert, darf aber spaetere Commits nicht blockieren
+  G.mitD(gh)
+  T.datei("/disk/signal_d", "los")
+  T.check("Spiegel: Stand D (Commit-Zeit 2099) auf B", warteAufStand(gh.commitD, 30) ~= false)
+  aus = update()
+  T.check("update auf Stand D", enthaelt(aus, "Update " .. gh.commitD:sub(1, 7), "1 geladen"), kurz(aus))
+  G.mitE(gh)
+  T.datei("/disk/signal_e", "los")
+  T.check("Spiegel: Stand E", warteAufStand(gh.commitE, 30) ~= false)
+  aus = update()
+  T.check("Zeit aus der Zukunft blockiert spaetere Updates nicht (Stand E)",
+    enthaelt(aus, "Update " .. gh.commitE:sub(1, 7), "1 geladen")
+    and lies("/Apps/lib/gruss.lua") == gh.e["lib/gruss.lua"], kurz(aus))
+
+  -- Ein anderes Repo oder ein anderer Zweig ist kein Rueckschritt: gemerkt ist
+  -- ein Stand, der juenger ist als E
+  local function gemerkt(repo, zweig)
+    T.datei("/Apps/.update_info", { commit = string.rep("a", 40), datum = "2026-12-01T14:00:00Z",
+      repo = repo, zweig = zweig })
+    return update()
+  end
+  aus = gemerkt("test/apps", "main")
+  T.check("Gegenprobe: juengerer Stand im selben Repo und Zweig, update bleibt dabei",
+    enthaelt(aus, "bleibe dabei"), kurz(aus))
+  aus = gemerkt("test/anders", "main")
+  T.check("Anderes Repo: kein Rueckschritt", enthaelt(aus, "Update " .. gh.commitE:sub(1, 7))
+    and not enthaelt(aus, "bleibe dabei"), kurz(aus))
+  aus = gemerkt("test/apps", "anders")
+  T.check("Anderer Zweig: kein Rueckschritt", enthaelt(aus, "Update " .. gh.commitE:sub(1, 7))
+    and not enthaelt(aus, "bleibe dabei"), kurz(aus))
+
   -- ================= GitHub-Limit =================
   local vorher = zaehler().api
   T.datei("/disk/signal_limit", "los")

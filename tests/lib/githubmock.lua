@@ -243,5 +243,23 @@ function G.mitC(gh)
   return gh.commitC
 end
 
+-- Stand D folgt auf B (nach dem Force-Push zurueck auf B), mit einer
+-- Commit-Zeit weit in der Zukunft (die Uhr des Committers geht vor)
+function G.mitD(gh)
+  gh.kopf = gh.commitB
+  gh.d = kopie(gh.b)
+  gh.d["lib/gruss.lua"] = 'return "Gruss aus Stand D"\n'
+  gh.commitD = gh:commit(gh.d, "Stand D", "2099-01-01T00:00:00Z")
+  return gh.commitD
+end
+
+-- Stand E: wieder mit richtiger Zeit, spaeter als B
+function G.mitE(gh)
+  gh.e = kopie(gh.d)
+  gh.e["lib/gruss.lua"] = 'return "Gruss aus Stand E"\n'
+  gh.commitE = gh:commit(gh.e, "Stand E", "2026-12-01T13:00:00Z")
+  return gh.commitE
+end
+
 G.sha = sha
 return G

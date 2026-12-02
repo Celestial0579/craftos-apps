@@ -44,7 +44,7 @@ local ZIEL   = "/Apps"
 local STAND  = fs.combine(ZIEL, ".update_stand")
 local AUSWAHL = fs.combine(ZIEL, ".update_pakete")
 local VERSION = fs.combine(ZIEL, ".update_version")
-local INFO   = fs.combine(ZIEL, ".update_info")      -- installierter Commit und seine Zeit
+local INFO   = fs.combine(ZIEL, ".update_info")      -- installierter Commit, Zeit, Repo, Zweig
 local CFG    = "/etc/update.cfg"
 local PFAD_START = "/startup/00_apps.lua"
 local AUTO_START = "/startup/01_update.lua"
@@ -99,6 +99,24 @@ end
 -- laesst sie sich als Text vergleichen
 local function istDatum(d)
   return type(d) == "string" and d:match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$") ~= nil
+end
+
+-- Sekunden seit 1970 (UTC) fuer ein solches Datum (os.time rechnet in Ortszeit)
+local function sekunden(d)
+  local j, m, t, h, mi, s = d:match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)Z$")
+  j, m = tonumber(j), tonumber(m)
+  if m <= 2 then j, m = j - 1, m + 12 end -- Jahr ab Maerz: der Schalttag liegt am Ende
+  local tage = 365 * j + math.floor(j / 4) - math.floor(j / 100) + math.floor(j / 400)
+    + math.floor((153 * (m - 3) + 2) / 5) + tonumber(t) - 719469
+  return tage * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(s)
+end
+
+-- Zeit fuer den Schutz vor Rueckschritten: nur ein gueltiges Datum, hoechstens
+-- einen Tag in der Zukunft. Ein Commit von einem Rechner, dessen Uhr vorgeht
+-- (oder mit erfundener Zeit), blockierte sonst alle spaeteren Updates.
+local function commitZeit(d)
+  if not istDatum(d) or sekunden(d) > os.epoch("utc") / 1000 + 86400 then return nil end
+  return d
 end
 
 -- ================= Einstellungen =================
@@ -287,7 +305,7 @@ local function quelleSpiegel(ip, wunsch)
   if wunsch and st.commit ~= wunsch then return nil, "anderer Stand geliefert" end
   local gespiegelt = type(st.gespiegelt) == "table" and st.gespiegelt or {}
   local q = { name = sp.name, commit = st.commit, remote = st.alle,
-    datum = istDatum(st.datum) and st.datum or nil }
+    datum = commitZeit(st.datum) }
   function q.hole(pfad)
     local groesse, sha = tonumber(gespiegelt[pfad]), q.remote[pfad]
     if not groesse or not istSha(sha) then
@@ -537,10 +555,12 @@ local function haupt(ip)
   -- Nie unbemerkt zurueck: Liefert die Quelle einen Commit, der aelter ist als
   -- der installierte, bleibt alles, wie es ist (z. B. ein Spiegel, der noch
   -- nicht nachgezogen hat). Festgehaltene Staende sind ausgenommen. Die Zeit
-  -- kennt update nur von Staenden vom Spiegel.
+  -- kennt update nur von Staenden vom Spiegel. Verglichen wird nur im selben
+  -- Repo und Zweig: eine andere Geschichte ist kein Rueckschritt.
   local info = lade(INFO)
-  if not wunsch and type(info) == "table" and istSha(info.commit) and istDatum(info.datum)
-    and quelle.datum and quelle.commit ~= info.commit and quelle.datum < info.datum then
+  local infoZeit = type(info) == "table" and commitZeit(info.datum)
+  if not wunsch and infoZeit and istSha(info.commit) and info.repo == REPO and info.zweig == ZWEIG
+    and quelle.datum and quelle.commit ~= info.commit and quelle.datum < infoZeit then
     local function zeit(d) return (d:sub(1, 16):gsub("T", " ")) end
     printError(quelle.name .. " liefert " .. quelle.commit:sub(1, 7) .. " vom " .. zeit(quelle.datum)
       .. ", aelter als der installierte Stand " .. info.commit:sub(1, 7) .. " vom " .. zeit(info.datum)
@@ -592,7 +612,9 @@ local function haupt(ip)
     stand[pfad] = nil
   end
   speichere(STAND, stand)
-  if fehlgeschlagen == 0 then speichere(INFO, { commit = quelle.commit, datum = quelle.datum }) end
+  if fehlgeschlagen == 0 then
+    speichere(INFO, { commit = quelle.commit, datum = quelle.datum, repo = REPO, zweig = ZWEIG })
+  end
   pfadEinrichten()
 
   -- Standard: Autostart einschalten, ausser er wurde bewusst abgeschaltet

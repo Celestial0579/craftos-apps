@@ -4,6 +4,7 @@
 --   signal_b, signal_c   neuer Stand im Repo, danach sofort abgleichen
 --   signal_abgleich      sofort abgleichen (ohne Aenderung im Repo)
 --   signal_zurueck       Force-Push: der Zweig zeigt wieder auf Stand B
+--   signal_d, signal_e   Stand D (Zeit in der Zukunft) auf B, dann Stand E
 --   signal_limit         GitHub meldet ab jetzt nur noch 1 freie Abfrage
 -- /disk/spiegel_zaehler: Abfragen an GitHub (api, roh, nichtGeaendert), Ablage.
 local T = require("t")
@@ -67,6 +68,16 @@ local function kontrolle()
     if fs.exists("/disk/signal_zurueck") then
       fs.delete("/disk/signal_zurueck")
       gh.kopf = gh.commitB
+      os.queueEvent("gitspiegel_jetzt")
+    end
+    if fs.exists("/disk/signal_d") then
+      fs.delete("/disk/signal_d")
+      G.mitD(gh)
+      os.queueEvent("gitspiegel_jetzt")
+    end
+    if fs.exists("/disk/signal_e") then
+      fs.delete("/disk/signal_e")
+      G.mitE(gh)
       os.queueEvent("gitspiegel_jetzt")
     end
     if fs.exists("/disk/signal_limit") then
