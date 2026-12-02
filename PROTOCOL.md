@@ -351,7 +351,9 @@ Handshake-Zeilen werden nur eingelesen, wenn sie höchstens 128 KiB lang sind un
 | `klar` | nur Klartext |
 
 - Zertifikatsfehler beenden den Versuch immer (kein Rückfall).
-- Nach jedem erfolgreichen Handshake steht der Name in `/etc/tls_bekannt` (wie HSTS).
+- Nach jedem erfolgreichen Handshake steht der Name in `/etc/tls_bekannt` (wie HSTS). Eingetragen
+  werden nur Namen und Adressen aus `A-Z a-z 0-9 . - _` (höchstens 253 Zeichen), damit ein Name mit
+  Zeilenumbruch keine weiteren Einträge in die Datei schreibt.
 - Rückgabe: `sock, { tls, zert, port, rueckfall }` oder `nil, fehler, art` (`ca`, `tcp`, `tls`).
 
 ### 8.4 CTTP und CTTPS (`cttp.lua`)
@@ -399,6 +401,11 @@ Emulator (CraftOS-PC 2.8.3), Test `tlsdienste`:
   allerersten Kontakt auf Klartext zurück. Danach schützt `/etc/tls_bekannt`. Wer sicher gehen will,
   schreibt `cttps://` oder trägt den Namen vorab in `/etc/tls_bekannt` ein.
 - Eine Sperre wirkt erst, wenn der Client die neue Liste hat. Offene Verbindungen laufen weiter.
+- Ein Client ohne Sperrliste meldet `crl = 0` und bekommt die ganze Liste im Handshake mit (bis
+  500 Einträge, rund 50–90 KB), bis er sie gespeichert hat. Wer das absichtlich bei jedem
+  Verbindungsaufbau wiederholt, beschäftigt den Server, wie jede Flut von Verbindungen. Begrenzt
+  sind die Liste (500 Einträge) und die Handshake-Zeile (128 KiB); eine Bremse je Absender gibt
+  es nicht.
 - TLS schützt gegen **Mithörer mit Ender-Modem** und gegen Angreifer im Netz, die Pakete fälschen
   oder sich als Server ausgeben. Es schützt **nicht gegen Server-Admins** und alle, die an die Dateien
   eines Computers kommen: Schlüssel (`/etc/tls_server.key`, `/etc/tls_ca.key`) liegen als Dateien im
@@ -440,6 +447,7 @@ Je Takt (`takt`, Standard 300 s) und Repo:
   Wiederholung der Länge Byte−125 (3…130), danach 2 Byte Abstand (bis 65535).
 - `staende`: Versionen, neueste zuerst, `textutils.serialize` und gepackt wie oben:
   `{ commit, zeit, datum, autor, nachricht, dateien = { [pfad] = { sha, groesse } }, alle = { [pfad] = sha } }`.
+  `datum` = Commit-Zeit (`committer.date`), `zeit` = Zeitpunkt des Abgleichs.
   `dateien` = gespiegelte Dateien; `alle` = alle `.lua`-Dateien und alle Dateien aus `pakete.lua`
   (für `update test` und `update aufraeumen`).
 - `etag`: ETag des letzten Abgleichs.
@@ -463,8 +471,10 @@ Die Abfragefelder `repo=<besitzer/name>` und `zweig=<zweig>` wählen das Repo (S
 `/etc/update.cfg`: `{ quelle = "auto" | "github" | "spiegel", spiegel = "git.mc", klartext = true, repo, zweig }`
 (alles optional).
 
-1. **Spiegel** (`auto`, `spiegel`): mit `/etc/tls_ca.pub` nur über `cttps://<spiegel>`; mit
-   `klartext = true` über `<spiegel>` (TLS, wenn möglich). `/stand?repo=..&zweig=..[&stand=..]`,
+1. **Spiegel** (`auto`, `spiegel`): mit `/etc/tls_ca.pub` nur über `cttps://<spiegel>`, auch wenn
+   `klartext = true` gesetzt ist. Ohne CA nur mit `klartext = true` über `cttp://<spiegel>`, und
+   nie beim Abgleich beim Start (`update leise` aus `/startup/01_update.lua`). Antwortet der
+   Spiegel ohne TLS, gibt `update` eine Warnzeile aus. `/stand?repo=..&zweig=..[&stand=..]`,
    dann `/objekt/<sha>` je Datei, die Größe wird geprüft. Dateien, die der Spiegel nicht hat, kommen
    über raw von GitHub (wenn HTTP da ist).
 2. **GitHub** (`auto`, wenn der Spiegel nicht antwortet; `github`): `git/ref/heads/<zweig>` (entfällt
@@ -472,6 +482,18 @@ Die Abfragefelder `repo=<besitzer/name>` und `zweig=<zweig>` wählen das Repo (S
 
 - Festgehaltener Stand: `/Apps/.update_version` (`{ commit = <sha> }`), gesetzt mit
   `update version <commit>`, gelöscht mit `update version aktuell`.
+- Eingaben: Commits (vom Spiegel, von GitHub, aus `/Apps/.update_version`) und Datei-SHAs gelten
+  nur als genau 40 Hex-Zeichen. Paketpfade nimmt `update` nur aus `A-Z a-z 0-9 _ - . /`, ohne `/`
+  am Anfang und ohne Teil nur aus Punkten (`.`, `..`); andere lehnt es ab und meldet sie. Die
+  Zeichenliste ist nötig, weil CC beim Öffnen Zeichen wie `: ? | *` und Leerzeichen am Rand
+  entfernt: Aus `.:.` oder ` ..` würde sonst `..`. Gelöscht wird nur innerhalb von `/Apps`.
+- Kein Rückschritt: `/Apps/.update_info` (`{ commit, datum }`) merkt sich den installierten Stand.
+  Liefert eine Quelle einen anderen Commit mit älterer Commit-Zeit (`datum` aus `/stand`: die Zeit
+  des Committers, nicht des Autors, die bei Rebase und Cherry-Pick alt bleibt), bleibt `update`
+  beim installierten Stand, außer ein Stand ist festgehalten. Die Zeit kennt `update` nur
+  vom Spiegel: Nach einem Update direkt von GitHub greift der Schutz erst nach dem nächsten Update
+  über den Spiegel wieder. Zurück auf einen alten Stand für alle: neuer Commit (`git revert`) statt
+  Force-Push, für einzelne Computer `update version <commit>`.
 - Netz: Unter dem Desktop nutzt `update` den gemeinsamen Stack (`ip.dienst`). Sonst startet es einen
   eigenen, aber nur mit `/etc/netz.cfg` und wenn kein weiteres Programm läuft (`multishell`): Pro
   Computer darf nur ein Programm den Stack betreiben.
@@ -493,6 +515,9 @@ Emulator (CraftOS-PC 2.8.3), Test `gitspiegel` und eine Messung mit allen Paketd
   Serverkonfiguration oder `pakete = { ... }` schaffen Luft.
 - Ein falscher Spiegel (fremder Computer mit DNS-Eintrag `git.mc`) kommt ohne Zertifikat der CA
   nicht durch, weil `update` nur `cttps` nimmt. Wer den Spiegel-Computer übernimmt oder Admin des
-  Servers ist, kann Programme unterschieben: den Spiegel schützen wie die CA.
+  Servers ist, kann Programme unterschieben: den Spiegel schützen wie die CA. `update` prüft je
+  Datei nur die Länge, nicht die Git-SHA; die Prüfung gegen die SHA ist eine spätere Verbesserung.
+- Mit `klartext = true` (nur ohne CA) kann jeder, der im Netz als `<spiegel>` antwortet, Programme
+  unterschieben. Deshalb nur von Hand und mit Warnzeile, beim Start nie.
 - Ob GitHub `304`-Antworten ohne Anmeldung mitzählt, ist offen (laut Doku frei nur mit Token). Mit
   Takt 300 s sind es höchstens 12 von 60 Abfragen je Stunde.

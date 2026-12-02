@@ -97,7 +97,7 @@ bisher zu GitHub.
 | `update quelle` | zeigt, woher geladen wird |
 | `update quelle auto` | erst Spiegel, dann GitHub (Standard) |
 | `update quelle github` / `spiegel [name]` | nur GitHub / nur den Spiegel (anderer Name möglich) |
-| `update quelle klartext an` | Spiegel auch ohne TLS – nur, wenn es keine CA gibt |
+| `update quelle klartext an` | Spiegel auch ohne TLS – nur, solange es keine CA gibt, nur von Hand (beim Start nie), mit Warnzeile |
 | `update version` | Versionen auf dem Spiegel |
 | `update version <commit>` | auf diesem Stand bleiben (z. B. nach einem fehlerhaften Update) |
 | `update version aktuell` | wieder dem neuesten Stand folgen |
@@ -105,7 +105,14 @@ bisher zu GitHub.
 Im Browser zeigt `git.mc` die gespeicherten Versionen und ihre Dateien.
 
 Ohne TLS nimmt `update` den Spiegel nicht: Sonst könnte jeder, der einen
-Computer `git.mc` nennt, allen anderen Programme unterschieben.
+Computer `git.mc` nennt, allen anderen Programme unterschieben. `klartext an`
+wirkt nur, solange es keine CA gibt, und nie beim automatischen Abgleich
+beim Start.
+
+Einen älteren Stand als den installierten nimmt `update` nicht von selbst
+(etwa nach einem Force-Push auf GitHub), sondern meldet „bleibe dabei“.
+Einzelne Computer holen ihn mit `update version <commit>`; für alle zurück
+geht es mit einem neuen Commit (`git revert`).
 
 Einstellungen in `/etc/gitspiegel.cfg` (wird beim ersten Start angelegt):
 
