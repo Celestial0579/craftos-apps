@@ -405,9 +405,13 @@ local function abgleich(r)
     if not ok then return false, pfad .. ": " .. tostring(err) end
   end
 
+  -- datum = Commit-Zeit (committer), nicht die Autorzeit: Die bleibt bei
+  -- Rebase und Cherry-Pick alt, update.lua haelt so einen neuen Commit fuer
+  -- einen Rueckschritt
   local autor = type(commit.author) == "table" and commit.author or {}
+  local committer = type(commit.committer) == "table" and commit.committer or autor
   table.insert(r.staende, 1, {
-    commit = sha, zeit = os.epoch("utc"), datum = autor.date, autor = autor.name,
+    commit = sha, zeit = os.epoch("utc"), datum = committer.date, autor = autor.name,
     nachricht = (tostring(commit.message or "")):match("^[^\n]*"), dateien = dateien, alle = alle,
   })
   aufraeumen(r, cfg.versionen)

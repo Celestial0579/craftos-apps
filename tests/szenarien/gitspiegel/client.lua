@@ -1,9 +1,11 @@
 -- Test-Client 10.0.0.100 fuer den Git-Spiegel, ohne HTTP (wie im Spiel).
 --   git.mc  10.0.0.80  Git-Spiegel mit nachgebautem GitHub, zugleich CA
 -- Prueft: Abgleich nur bei neuem Commit (ETag/304), Ablage gepackt nach SHA,
--- update.lua ueber den Spiegel (nur mit TLS, Klartext nur auf Wunsch),
--- Aenderungen zwischen Staenden, Festhalten einer alten Version, Rueckfall
--- auf GitHub, Browserseiten, Aufraeumen alter Versionen und das GitHub-Limit.
+-- update.lua ueber den Spiegel (nur mit TLS, Klartext nur auf Wunsch, ohne CA
+-- und nie beim Start), Pruefung von Commit und Pfaden, Aenderungen zwischen
+-- Staenden, Festhalten einer alten Version, kein Rueckschritt ohne Festhalten,
+-- Rueckfall auf GitHub, Browserseiten, Aufraeumen alter Versionen und das
+-- GitHub-Limit.
 local T = require("t")
 local H = require("netzhilfe")
 local G = require("githubmock")
@@ -164,15 +166,24 @@ local function test()
   aus = update("liste")
   T.check("update quelle klartext an: Paketliste vom Spiegel ohne TLS", enthaelt(aus, "hallo - Hallo-Programm"),
     kurz(aus))
+  T.check("Klartext: Warnzeile, sobald der Spiegel ohne TLS antwortet",
+    enthaelt(aus, "Warnung: git.mc antwortet ohne TLS"), kurz(aus))
   T.check("Mitleser liest im Klartext mit (deshalb sonst nur TLS)", gesehen("Hallo-Programm"))
-  update("quelle", "klartext", "aus")
+  aus = update("leise")
+  T.check("Klartext: beim Abgleich beim Start (leise) nie ueber den Spiegel",
+    enthaelt(aus, "beim Start nicht im Klartext") and not fs.exists("/Apps/hallo.lua"), kurz(aus))
 
+  -- klartext bleibt an: mit CA gilt es nicht mehr, update nimmt nur TLS
   fs.copy("/disk/tls_ca.pub", "/etc/tls_ca.pub")
+  aus = update("quelle")
+  T.check("Klartext gilt nur ohne CA: mit /etc/tls_ca.pub immer TLS",
+    enthaelt(aus, "nur verschluesselt (TLS)", "gilt nur ohne CA"), kurz(aus))
   sp:suche("Hallo vom Stand")
   local msT
   msT, aus = H.ms(update, "installiere", "hallo")
   T.check("update ueber den Spiegel mit TLS, ohne HTTP", enthaelt(aus, "von git.mc (TLS)", "6 geladen, 0 entfernt"),
     kurz(aus))
+  update("quelle", "klartext", "aus")
   T.log("update installiere hallo ueber TLS: " .. msT .. " ms (6 Dateien, mit Start des Zufallsgenerators)")
   local exakt = true
   for _, pfad in ipairs({ "update.lua", "hallo.lua", "lib/gruss.lua", "lizenz.txt", "gross.lua", "alt.lua" }) do
@@ -190,6 +201,28 @@ local function test()
   T.check("update test: alles aktuell, Hinweis auf .lua ausserhalb von pakete.lua",
     enthaelt(aus, "Alles aktuell.", "nicht in pakete.lua: tests/probe.lua") and not aus:find("README", 1, true),
     kurz(aus))
+
+  -- ================= Eingaben pruefen =================
+  -- festgehaltener Stand gilt nur als Commit aus 40 Hex-Zeichen
+  T.datei("/Apps/.update_version", { commit = "../../startup/x" })
+  aus = update()
+  T.check("update: ungueltiger festgehaltener Stand wird ignoriert",
+    enthaelt(aus, "von git.mc (TLS)") and not enthaelt(aus, "festgehalten"), kurz(aus))
+  fs.delete("/Apps/.update_version")
+  -- Pfade mit ".." im Stand: update loescht nichts ausserhalb von /Apps. CC
+  -- entfernt beim Oeffnen Zeichen wie : ? | * und Leerzeichen am Rand, aus
+  -- ".:." und " .." wird dort ".."; "Entfernt:" hiesse, update haette es versucht
+  T.datei("/startup/opfer.lua", "-- darf nicht geloescht werden\n")
+  local boese = { "../startup/opfer.lua", ".:./startup/opfer.lua", " ../startup/opfer.lua" }
+  local stand = tabelle("/Apps/.update_stand")
+  for _, p in ipairs(boese) do stand[p] = string.rep("0", 40) end
+  T.datei("/Apps/.update_stand", stand)
+  aus = update()
+  stand = tabelle("/Apps/.update_stand")
+  T.check("update: loescht nichts ausserhalb von /Apps (.., .:., Leerzeichen)",
+    fs.exists("/startup/opfer.lua") and not enthaelt(aus, "Entfernt:") and enthaelt(aus, "0 entfernt")
+    and stand[boese[1]] == nil and stand[boese[2]] == nil and stand[boese[3]] == nil, kurz(aus))
+  fs.delete("/startup/opfer.lua")
 
   -- ================= Neuer Stand B =================
   T.datei("/disk/signal_b", "los")
@@ -272,6 +305,21 @@ local function test()
   aus = update()
   T.check("update auf Stand C: nur lib/gruss.lua",
     enthaelt(aus, "1 geladen, 0 entfernt") and lies("/Apps/lib/gruss.lua") == gh.c["lib/gruss.lua"], kurz(aus))
+
+  -- ================= Kein Rueckschritt ohne Festhalten =================
+  -- Force-Push: der Zweig zeigt wieder auf B, der Spiegel liefert B als neuesten Stand
+  T.datei("/disk/signal_zurueck", "los")
+  T.check("Spiegel: Zweig zurueck auf B (Force-Push)", warteAufStand(gh.commitB, 30) ~= false)
+  aus = update()
+  T.check("update bleibt bei C, wenn der Spiegel den aelteren Stand B liefert",
+    enthaelt(aus, "liefert " .. gh.commitB:sub(1, 7), "aelter als der installierte", gh.commitC:sub(1, 7),
+      "bleibe dabei")
+    and lies("/Apps/lib/gruss.lua") == gh.c["lib/gruss.lua"], kurz(aus))
+  aus = update("version", gh.commitB:sub(1, 7))
+  T.check("update version <commit> holt den aelteren Stand trotzdem",
+    enthaelt(aus, gh.commitB:sub(1, 7) .. " (festgehalten)", "1 geladen")
+    and lies("/Apps/lib/gruss.lua") == gh.b["lib/gruss.lua"], kurz(aus))
+  update("version", "aktuell")
 
   -- ================= GitHub-Limit =================
   local vorher = zaehler().api

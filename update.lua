@@ -30,7 +30,10 @@
 -- gitspiegel.lua), sonst GitHub. Ueber den Spiegel braucht ein Computer kein
 -- HTTP, nur das Netz (/etc/netz.cfg). Zum Spiegel geht es nur verschluesselt
 -- (TLS, /etc/tls_ca.pub): ein falscher Spiegel koennte sonst jedem Computer
--- Programme unterschieben. "update quelle klartext an" erlaubt ihn ohne TLS.
+-- Programme unterschieben. "update quelle klartext an" erlaubt ihn ohne TLS,
+-- aber nur, solange es keine CA gibt, und nie beim Abgleich beim Start.
+-- Einen aelteren Stand als den installierten nimmt update nur, wenn er mit
+-- "update version <commit>" festgehalten ist.
 -- Einstellungen: /etc/update.cfg (quelle, spiegel, klartext, repo, zweig).
 
 if not package.path:find("/Apps/?.lua", 1, true) then
@@ -41,6 +44,7 @@ local ZIEL   = "/Apps"
 local STAND  = fs.combine(ZIEL, ".update_stand")
 local AUSWAHL = fs.combine(ZIEL, ".update_pakete")
 local VERSION = fs.combine(ZIEL, ".update_version")
+local INFO   = fs.combine(ZIEL, ".update_info")      -- installierter Commit und seine Zeit
 local CFG    = "/etc/update.cfg"
 local PFAD_START = "/startup/00_apps.lua"
 local AUTO_START = "/startup/01_update.lua"
@@ -71,6 +75,32 @@ local function schreibeRoh(datei, inhalt)
   local f = fs.open(datei, "wb"); f.write(inhalt); f.close()
 end
 
+-- Git-SHA: genau 40 Hex-Zeichen. Commits und Datei-SHAs kommen vom Spiegel
+-- oder von GitHub und landen in Adressen und in /Apps/.update_version.
+local function istSha(c)
+  return type(c) == "string" and #c == 40 and c:match("^%x+$") ~= nil
+end
+
+-- Paketpfade bleiben in /Apps (fs.combine("/Apps", "../startup/x.lua") laege
+-- ausserhalb): nur Buchstaben, Ziffern und _ - . /, kein "/" am Anfang, kein
+-- Teil nur aus Punkten. CC entfernt beim Oeffnen Zeichen wie : ? | * und
+-- Leerzeichen am Rand - aus ".:." oder " .." wuerde dort "..".
+local function sichererPfad(p)
+  if type(p) ~= "string" or #p > 200 or not p:match("^[%w_%.%-/]+$") or p:sub(1, 1) == "/" then
+    return false
+  end
+  for teil in p:gmatch("[^/]+") do
+    if teil:match("^%.+$") then return false end
+  end
+  return true
+end
+
+-- Commit-Zeit wie GitHub sie liefert (2026-12-01T10:00:00Z); so geschrieben
+-- laesst sie sich als Text vergleichen
+local function istDatum(d)
+  return type(d) == "string" and d:match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$") ~= nil
+end
+
 -- ================= Einstellungen =================
 local cfg = lade(CFG)
 if type(cfg) ~= "table" then cfg = {} end
@@ -79,6 +109,8 @@ local ZWEIG   = type(cfg.zweig) == "string" and cfg.zweig or "main"
 local SPIEGEL = type(cfg.spiegel) == "string" and cfg.spiegel or "git.mc"
 local QUELLE  = (cfg.quelle == "github" or cfg.quelle == "spiegel") and cfg.quelle or "auto"
 local CA_DA   = fs.exists("/etc/tls_ca.pub")
+-- Klartext zum Spiegel nur, solange es keine CA gibt: mit CA immer TLS
+local KLARTEXT = cfg.klartext == true and not CA_DA
 
 -- ================= Suchpfad und Autostart =================
 local PFAD_SKRIPT = [[
@@ -136,10 +168,14 @@ if befehl == "quelle" then
   end
   print("Quelle: " .. (cfg.quelle or "auto") .. "  (auto = erst Git-Spiegel, dann GitHub)")
   print("Git-Spiegel: " .. (cfg.spiegel or "git.mc") .. ", "
-    .. (cfg.klartext and "TLS wenn moeglich, sonst Klartext"
-      or (CA_DA and "nur verschluesselt (TLS)" or "aus - /etc/tls_ca.pub fehlt")))
+    .. (CA_DA and "nur verschluesselt (TLS)"
+      or (cfg.klartext == true and "Klartext erlaubt (keine CA), nicht beim Start"
+        or "aus - /etc/tls_ca.pub fehlt")))
+  if cfg.klartext == true and CA_DA then
+    print("(klartext an gilt nur ohne CA - mit /etc/tls_ca.pub immer TLS)")
+  end
   local v = lade(VERSION)
-  if type(v) == "table" and type(v.commit) == "string" then
+  if type(v) == "table" and istSha(v.commit) then
     print("Festgehalten: Stand " .. v.commit:sub(1, 7) .. " (update version aktuell)")
   end
   return
@@ -179,7 +215,7 @@ local function quelleGithub(wunsch)
   if not sha then
     local ref, fehler = holeJson("https://api.github.com/repos/" .. REPO .. "/git/ref/heads/" .. ZWEIG)
     sha = ref and type(ref.object) == "table" and ref.object.sha
-    if type(sha) ~= "string" then
+    if not istSha(sha) then
       return nil, "GitHub nicht erreichbar: " .. tostring(fehler or "Zweig unbekannt")
         .. " (ohne Anmeldung 60 Abfragen pro Stunde und Server)"
     end
@@ -197,25 +233,35 @@ end
 -- ================= Git-Spiegel (CC-Netz) =================
 local netzGrund = "kein Netz eingerichtet (/etc/netz.cfg)"
 
+-- Klartext nie beim Abgleich beim Start (update auto, "leise"): sonst koennte
+-- jeder, der sich git.mc nennt, unbemerkt Programme auf alle Computer bringen
 local function spiegelMoeglich()
-  return QUELLE ~= "github" and (CA_DA or cfg.klartext == true)
+  return QUELLE ~= "github" and (CA_DA or (KLARTEXT and not leise))
 end
 
 -- Verbindung zum Spiegel: { name, anfrage(pfad, extra), staende() } oder nil, fehler
 local function spiegel(ip)
   if QUELLE == "github" then return nil, "abgeschaltet (update quelle)" end
-  if not spiegelMoeglich() then return nil, "nur mit TLS - /etc/tls_ca.pub fehlt" end
+  if not spiegelMoeglich() then
+    return nil, KLARTEXT and "beim Start nicht im Klartext (update von Hand starten)"
+      or "nur mit TLS - /etc/tls_ca.pub fehlt"
+  end
   if not ip then return nil, netzGrund end
   local okC, cttp = pcall(require, "cttp")
   if not okC or type(cttp) ~= "table" then return nil, "cttp.lua fehlt (update installiere browser)" end
-  -- ohne Klartext-Erlaubnis nur cttps: ein Angreifer kann TLS nicht abschalten
-  local basis = cfg.klartext == true and SPIEGEL or ("cttps://" .. SPIEGEL)
+  -- mit CA nur cttps: ein Angreifer kann TLS nicht abschalten
+  local basis = (KLARTEXT and "cttp://" or "cttps://") .. SPIEGEL
   local repoFelder = "repo=" .. cttp.kodiere(REPO) .. "&zweig=" .. cttp.kodiere(ZWEIG)
   local sp = { name = SPIEGEL }
+  local gewarnt = false
   function sp.anfrage(pfad, extra)
     local a, fehler = cttp.hole(ip, basis .. pfad .. "?" .. repoFelder .. (extra or ""), { sekunden = 20 })
     if not a then return nil, fehler end
     sp.name = SPIEGEL .. (a.tls and " (TLS)" or " (Klartext)")
+    if not a.tls and not gewarnt then
+      gewarnt = true
+      printError("Warnung: " .. SPIEGEL .. " antwortet ohne TLS - Programme koennen unterwegs veraendert werden.")
+    end
     if a.status ~= 200 then return nil, a.status .. " " .. tostring(a.inhalt):sub(1, 60) end
     return a.inhalt
   end
@@ -235,15 +281,16 @@ local function quelleSpiegel(ip, wunsch)
   text, fehler = sp.anfrage("/stand", wunsch and ("&stand=" .. wunsch) or nil)
   if not text then return nil, fehler end
   local st = textutils.unserializeJSON(text)
-  if type(st) ~= "table" or type(st.commit) ~= "string" or type(st.alle) ~= "table" then
+  if type(st) ~= "table" or not istSha(st.commit) or type(st.alle) ~= "table" then
     return nil, "Stand unlesbar"
   end
   if wunsch and st.commit ~= wunsch then return nil, "anderer Stand geliefert" end
   local gespiegelt = type(st.gespiegelt) == "table" and st.gespiegelt or {}
-  local q = { name = sp.name, commit = st.commit, remote = st.alle }
+  local q = { name = sp.name, commit = st.commit, remote = st.alle,
+    datum = istDatum(st.datum) and st.datum or nil }
   function q.hole(pfad)
     local groesse, sha = tonumber(gespiegelt[pfad]), q.remote[pfad]
-    if not groesse or type(sha) ~= "string" then
+    if not groesse or not istSha(sha) then
       -- nicht auf dem Spiegel (er spiegelt nur ausgewaehlte Pakete): von GitHub, ohne API
       if http then return holeText(rohUrl(q.commit, pfad)) end
       return nil, "nicht auf dem Git-Spiegel"
@@ -277,7 +324,7 @@ end
 -- ================= Abgleich =================
 local function haupt(ip)
   local fest = lade(VERSION)
-  local wunsch = type(fest) == "table" and type(fest.commit) == "string" and fest.commit or nil
+  local wunsch = type(fest) == "table" and istSha(fest.commit) and fest.commit or nil
 
   if befehl == "version" then
     local w = args[2] and args[2]:lower()
@@ -292,7 +339,7 @@ local function haupt(ip)
       if not w then
         if not liste then printError("Staende gibt es nur auf dem Git-Spiegel: " .. tostring(fehler)); return end
         for _, s in ipairs(liste) do
-          if type(s) == "table" and type(s.commit) == "string" then
+          if type(s) == "table" and istSha(s.commit) then
             print((s.commit == wunsch and "* " or "  ") .. s.commit:sub(1, 7) .. " "
               .. tostring(s.datum or ""):sub(1, 10) .. " " .. tostring(s.nachricht or ""))
           end
@@ -301,10 +348,10 @@ local function haupt(ip)
         print("Festhalten: update version <commit>, zurueck: update version aktuell")
         return
       end
-      local voll = (#w == 40 and w:match("^%x+$")) and w or nil
+      local voll = istSha(w) and w or nil
       if not voll and #w >= 4 and w:match("^%x+$") then
         for _, s in ipairs(liste or {}) do
-          if type(s) == "table" and type(s.commit) == "string" and s.commit:sub(1, #w) == w then
+          if type(s) == "table" and istSha(s.commit) and s.commit:sub(1, #w) == w then
             voll = s.commit
             break
           end
@@ -372,7 +419,7 @@ local function haupt(ip)
       local t = {}
       for _, n in ipairs(sichtbarePakete()) do
         for _, d in ipairs(pakete[n].dateien) do
-          if fs.exists(fs.combine(ZIEL, d)) then t[#t + 1] = n; break end
+          if sichererPfad(d) and fs.exists(fs.combine(ZIEL, d)) then t[#t + 1] = n; break end
         end
       end
       print("Umstellung auf Pakete: behalte " .. #t .. " Pakete (update liste / update entferne ...).")
@@ -435,17 +482,22 @@ local function haupt(ip)
   end
 
   -- Pakete samt Abhaengigkeiten aufloesen -> Dateien
-  local gewollt = {}
+  local gewollt, unsicher = {}, {}
   do
     local gesehen = {}
     local function nimm(n)
       if gesehen[n] or not pakete[n] then return end
       gesehen[n] = true
-      for _, d in ipairs(pakete[n].dateien or {}) do gewollt[d] = true end
+      for _, d in ipairs(pakete[n].dateien or {}) do
+        if sichererPfad(d) then gewollt[d] = true else unsicher[#unsicher + 1] = tostring(d) end
+      end
       for _, b in ipairs(pakete[n].braucht or {}) do nimm(b) end
     end
     nimm("basis")
     for _, n in ipairs(auswahl) do nimm(n) end
+  end
+  if #unsicher > 0 then
+    printError("Paketliste: Pfade ausserhalb von /Apps abgelehnt: " .. table.concat(unsicher, ", "))
   end
 
   -- ================= Abgleich =================
@@ -464,7 +516,8 @@ local function haupt(ip)
   if befehl == "aufraeumen" then
     local alte = {}
     for pfad in pairs(remote) do
-      if pfad:match("%.lua$") and not pfad:find("/") and fs.exists("/" .. pfad) and not fs.isDir("/" .. pfad) then
+      if sichererPfad(pfad) and pfad:match("%.lua$") and not pfad:find("/")
+        and fs.exists("/" .. pfad) and not fs.isDir("/" .. pfad) then
         alte[#alte + 1] = pfad
       end
     end
@@ -480,6 +533,20 @@ local function haupt(ip)
   end
 
   local woher = quelle.commit:sub(1, 7) .. (wunsch and " (festgehalten)" or "") .. " von " .. quelle.name
+
+  -- Nie unbemerkt zurueck: Liefert die Quelle einen Commit, der aelter ist als
+  -- der installierte, bleibt alles, wie es ist (z. B. ein Spiegel, der noch
+  -- nicht nachgezogen hat). Festgehaltene Staende sind ausgenommen. Die Zeit
+  -- kennt update nur von Staenden vom Spiegel.
+  local info = lade(INFO)
+  if not wunsch and type(info) == "table" and istSha(info.commit) and istDatum(info.datum)
+    and quelle.datum and quelle.commit ~= info.commit and quelle.datum < info.datum then
+    local function zeit(d) return (d:sub(1, 16):gsub("T", " ")) end
+    printError(quelle.name .. " liefert " .. quelle.commit:sub(1, 7) .. " vom " .. zeit(quelle.datum)
+      .. ", aelter als der installierte Stand " .. info.commit:sub(1, 7) .. " vom " .. zeit(info.datum)
+      .. " - bleibe dabei (aelteren Stand holen: update version <commit>).")
+    return
+  end
 
   if befehl == "test" then
     print("Stand " .. woher .. ", Pakete: " .. table.concat(auswahl, ", "))
@@ -513,13 +580,19 @@ local function haupt(ip)
       if leise then printError("Update " .. pfad .. ": " .. tostring(f)) else printError(tostring(f)) end
     end
   end
+  local entfernt = 0
   for _, pfad in ipairs(loeschen) do
-    local ziel = fs.combine(ZIEL, pfad)
-    if fs.exists(ziel) then fs.delete(ziel) end
+    -- nur innerhalb von /Apps loeschen (der Stand koennte von aussen veraendert sein)
+    if sichererPfad(pfad) then
+      local ziel = fs.combine(ZIEL, pfad)
+      if fs.exists(ziel) then fs.delete(ziel) end
+      sag("Entfernt: " .. pfad)
+      entfernt = entfernt + 1
+    end
     stand[pfad] = nil
-    sag("Entfernt: " .. pfad)
   end
   speichere(STAND, stand)
+  if fehlgeschlagen == 0 then speichere(INFO, { commit = quelle.commit, datum = quelle.datum }) end
   pfadEinrichten()
 
   -- Standard: Autostart einschalten, ausser er wurde bewusst abgeschaltet
@@ -528,8 +601,8 @@ local function haupt(ip)
     sag("Automatischer Abgleich beim Start eingeschaltet (abschalten: update auto aus).")
   end
 
-  if ok + #loeschen > 0 or not leise then
-    print("Update " .. woher .. ": " .. ok .. " geladen, " .. #loeschen .. " entfernt"
+  if ok + entfernt > 0 or not leise then
+    print("Update " .. woher .. ": " .. ok .. " geladen, " .. entfernt .. " entfernt"
       .. (fehlgeschlagen > 0 and (", " .. fehlgeschlagen .. " Fehler") or "") .. ".")
   end
   if not leise and #auswahl == 0 then

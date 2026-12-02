@@ -56,7 +56,8 @@ function G.neu(repo, zweig)
   }, Repo)
 end
 
-function Repo:commit(dateien, nachricht, datum)
+-- datum = Commit-Zeit (committer), autorDatum = Autorzeit (Standard: datum)
+function Repo:commit(dateien, nachricht, datum, autorDatum)
   local blobs, namen = {}, {}
   for p, inhalt in pairs(dateien) do
     blobs[p] = sha("blob", inhalt)
@@ -68,7 +69,8 @@ function Repo:commit(dateien, nachricht, datum)
   local baum = sha("tree", table.concat(teile, "\n"))
   local c = sha("commit", baum .. "\n" .. tostring(self.kopf) .. "\n" .. nachricht .. "\n" .. datum)
   self.commits[c] = { sha = c, baum = baum, dateien = kopie(dateien), blobs = blobs, namen = namen,
-                      nachricht = nachricht, datum = datum, eltern = self.kopf }
+                      nachricht = nachricht, datum = datum, autorDatum = autorDatum or datum,
+                      eltern = self.kopf }
   self.baeume[baum] = c
   self.kopf = c
   return c
@@ -112,7 +114,8 @@ function Repo:api(rest, anfrageKopf)
     if not c then return nichtGefunden(self:limitKopf()) end
     return antwort(200, textutils.serializeJSON({
       sha = c.sha, message = c.nachricht, tree = { sha = c.baum },
-      author = { name = "Test", date = c.datum }, parents = c.eltern and { { sha = c.eltern } } or nil,
+      author = { name = "Test", date = c.autorDatum }, committer = { name = "Test", date = c.datum },
+      parents = c.eltern and { { sha = c.eltern } } or nil,
     }), self:limitKopf())
   end
   local tsha = rest:match("^/git/trees/(%x+)%?recursive=1$")
@@ -231,11 +234,12 @@ function G.mitB(gh)
   return gh.commitB
 end
 
--- Stand C: nur lib/gruss.lua geaendert
+-- Stand C: nur lib/gruss.lua geaendert. Wie nach einem Rebase: Autorzeit vor
+-- A und B, Commit-Zeit danach (update darf C nicht fuer aelter halten)
 function G.mitC(gh)
   gh.c = kopie(gh.b)
   gh.c["lib/gruss.lua"] = 'return "Gruss aus Stand C"\n'
-  gh.commitC = gh:commit(gh.c, "Stand C", "2026-12-01T12:00:00Z")
+  gh.commitC = gh:commit(gh.c, "Stand C", "2026-12-01T12:00:00Z", "2026-12-01T09:00:00Z")
   return gh.commitC
 end
 
