@@ -376,13 +376,20 @@ ip.starte(function()
   print("Mailserver " .. domain .. " auf " .. tostring(ip.meineIp())
     .. (offen and " (Anmeldung offen)" or " (Anmeldung zu)") .. " - Strg+T beendet")
   local mailHost = "mail." .. domain
-  local okHost, fHost = ip.dnsEintragen(mailHost)
-  local okMx, fMx = ip.dnsEintragen(domain, "MX", { pref = 10, host = mailHost })
-  ip.dnsEintragen(domain) -- optionaler A-Fallback, falls nicht von Webserver belegt
-  if okHost and okMx then
-    print("Im DNS eingetragen: " .. domain .. " MX 10 -> " .. mailHost)
-  else
-    printError("DNS: " .. tostring(fHost or fMx))
+  -- Im DNS eintragen; startet der DNS-Server spaeter, im Hintergrund
+  -- weiter versuchen, bis es klappt
+  local function dnsEintragen(meldeFehler)
+    local okHost, fHost = ip.dnsEintragen(mailHost)
+    local okMx, fMx = ip.dnsEintragen(domain, "MX", { pref = 10, host = mailHost })
+    ip.dnsEintragen(domain) -- optionaler A-Fallback, falls nicht von Webserver belegt
+    if okHost and okMx then
+      print("Im DNS eingetragen: " .. domain .. " MX 10 -> " .. mailHost)
+      return true
+    end
+    if meldeFehler then printError("DNS: " .. tostring(fHost or fMx) .. " - neuer Versuch alle 5 s") end
+  end
+  if not dnsEintragen(true) then
+    ip.prozess(function() repeat os.sleep(5) until dnsEintragen() end, "mail-dns")
   end
   ip.prozess(zustellerLoop, "zusteller")
   -- Verschluesselte Ports, wenn ein Zertifikat da ist (Handshake im Prozess

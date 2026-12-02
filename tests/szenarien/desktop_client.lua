@@ -194,7 +194,12 @@ end, function()
 
     -- Falsches Passwort, dann richtiges
     tippe("alice"); warte(0.5); tippe("falsch")
-    warte(3)
+    -- Erst weiter, wenn der Login die Absage zeigt: solange er auf den DC
+    -- wartet, gehen getippte Zeichen verloren (auf langsamen Runnern > 3 s)
+    T.check("Falsches Passwort: Absage angezeigt", warteBis(function()
+      return bildText():find("ungueltig", 1, true) ~= nil
+    end, 30), bildText())
+    warte(0.5)
     T.check("Falsches Passwort: keine Sitzung", sitzung() == nil)
     tippe("alice"); warte(0.5); tippe("alicepw")
     T.check("Passwort-Login am Desktop", warteBis(function() return sitzung() ~= nil end, 15)

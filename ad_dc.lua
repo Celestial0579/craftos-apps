@@ -690,14 +690,26 @@ ip.starte(function()
   if not krypto.beschleuniger() then
     printError("Kein Cryptographic Accelerator: Smartcard-Login nicht moeglich.")
   end
-  local okA, fA = ip.dnsEintragen(cfg.host)
-  local okSrv, fSrv = ip.dnsEintragen("_ldap._tcp." .. cfg.domain, "SRV", {
-    prio = 10, weight = 10, port = cfg.port, target = cfg.host
-  })
-  if okA and okSrv then
-    print("DNS: " .. cfg.host .. " + _ldap._tcp." .. cfg.domain)
-  else
-    printError("DNS-Hinweis: " .. tostring(fA or fSrv))
+  -- Im DNS eintragen. Startet der DNS-Server spaeter als der DC (Neustart
+  -- des Servers, Chunk laedt spaeter), im Hintergrund weiter versuchen,
+  -- bis es klappt - sonst findet kein Client den DC.
+  local function dnsEintragen()
+    local okA, fA = ip.dnsEintragen(cfg.host)
+    local okSrv, fSrv = ip.dnsEintragen("_ldap._tcp." .. cfg.domain, "SRV", {
+      prio = 10, weight = 10, port = cfg.port, target = cfg.host
+    })
+    if okA and okSrv then
+      print("DNS: " .. cfg.host .. " + _ldap._tcp." .. cfg.domain)
+      return true
+    end
+    return false, fA or fSrv
+  end
+  local dnsOk, dnsFehler = dnsEintragen()
+  if not dnsOk then
+    printError("DNS-Hinweis: " .. tostring(dnsFehler) .. " - neuer Versuch alle 5 s")
+    ip.prozess(function()
+      repeat os.sleep(5) until dnsEintragen()
+    end, "ad-dns")
   end
 
   ip.prozess(function()
