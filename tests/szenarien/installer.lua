@@ -509,8 +509,11 @@ local function ohneListe()
   erg = lauf(win, function() end, "/Apps/update.lua", "test")
   keineListe("update test", win, erg)
   T.check("update test: nichts geladen, nichts gespeichert", downloads == d0 and gespeichert() == nil
-    and not fs.exists("/Apps/.update_stand")
-    and bildText(win):find("Stand im Repo: " .. SHA:sub(1, 7), 1, true) ~= nil, bildText(win))
+    and not fs.exists("/Apps/.update_stand"), (downloads - d0) .. " geladen, Auswahl " .. alsText(gespeichert()))
+  -- Wortlaut je nach Updater-Stand ("Stand im Repo: abc..." oder "Stand abc... von GitHub")
+  local bt = bildText(win)
+  T.check("update test: zeigt Stand und Pakete", bt:find(SHA:sub(1, 7), 1, true) ~= nil
+    and bt:find("Pakete:", 1, true) ~= nil and bt:find("neu:", 1, true) ~= nil, bt)
 
   -- danach fragt update ohne Befehl wie beim ersten Start
   win = fenster(51, 19, true)
