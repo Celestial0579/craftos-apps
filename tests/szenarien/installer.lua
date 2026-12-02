@@ -10,6 +10,7 @@ local SHA = string.rep("ab", 20)
 local QUELLE = "/quelle"
 local API = "https://api.github.com/repos/" .. REPO
 local RAW = "https://raw.githubusercontent.com/" .. REPO .. "/"
+local ABGLEICH = "Update " .. SHA:sub(1, 7)   -- Schlusszeile nach dem Abgleich
 
 local function lies(pfad)
   if not fs.exists(pfad) or fs.isDir(pfad) then return nil end
@@ -20,6 +21,7 @@ local function lies(pfad)
 end
 
 -- ---------- nachgebildetes GitHub ----------
+-- Stand per commits/<zweig> oder git/ref/heads/<zweig>, Baum, Rohdateien
 local function antwort(text)
   return { readAll = function() return text end, close = function() end,
            getResponseCode = function() return 200 end }
@@ -44,6 +46,8 @@ local falschesHttp = {
     if type(url) == "table" then url = url.url end
     if url == API .. "/commits/main" then
       return antwort(textutils.serializeJSON({ sha = SHA }))
+    elseif url == API .. "/git/ref/heads/main" then
+      return antwort(textutils.serializeJSON({ ref = "refs/heads/main", object = { sha = SHA, type = "commit" } }))
     elseif url == API .. "/git/trees/" .. SHA .. "?recursive=1" then
       return antwort(textutils.serializeJSON({ tree = baum() }))
     elseif url:sub(1, #RAW) == RAW then
@@ -365,7 +369,7 @@ local function ersterStart()
   pruefeDateien("51x19: genau die gewaehlten Pakete geladen", erwartet)
   T.check("51x19: Bildschirm nach Enter sauber", sauber(win))
   local bt = bildText(win)
-  T.check("51x19: danach Abgleich wie bisher", bt:find("Update " .. SHA:sub(1, 7) .. ":", 1, true) ~= nil
+  T.check("51x19: danach Abgleich wie bisher", bt:find(ABGLEICH, 1, true) ~= nil
     and bt:find("Kuenftig reicht ueberall", 1, true) ~= nil, bt)
   return erwartet
 end
@@ -393,7 +397,7 @@ local function listeAendern(vorher)
   T.check("26x20: Aenderung gespeichert", gleicheMenge(gespeichert(), erwartet), alsText(gespeichert()))
   pruefeDateien("26x20: abgewaehltes Paket entfernt", erwartet)
   T.check("26x20: Bildschirm sauber", sauber(win))
-  T.check("26x20: danach Abgleich", bildText(win):find("Update " .. SHA:sub(1, 7) .. ":", 1, true) ~= nil,
+  T.check("26x20: danach Abgleich", bildText(win):find(ABGLEICH, 1, true) ~= nil,
     bildText(win))
   return erwartet
 end
@@ -485,7 +489,7 @@ local function listeBeimErstenStart()
     end
   end, "/Apps/update.lua", "liste")
   T.check("update liste beim ersten Start: eine Liste, dann Abgleich", erg == true and listen == 1
-    and bildText(win):find("Update " .. SHA:sub(1, 7) .. ":", 1, true) ~= nil, listen .. " Listen: " .. bildText(win))
+    and bildText(win):find(ABGLEICH, 1, true) ~= nil, listen .. " Listen: " .. bildText(win))
 end
 
 -- 8) Fenstergroesse aendert sich bei offener Liste: Cursor bleibt sichtbar
