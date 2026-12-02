@@ -99,9 +99,10 @@ local function einzeln()
   T.check("Empfaenger haelt hoechstens 64 Bloecke vor",
     anzahl(e2.bloecke) == kern.MAX_GESPEICHERT and e2.statistik.abgewiesen == 3037,
     anzahl(e2.bloecke) .. " gespeichert, " .. e2.statistik.abgewiesen .. " abgewiesen")
+  local vorher = e2.statistik.abgewiesen
   blk(2, 0, kern.jetzt() + 60000)
   T.check("Empfaenger: neuer Lauf weit voraus uebernimmt nicht",
-    e2.lauf == 1 and e2.statistik.abgewiesen == 3038, tostring(e2.lauf))
+    e2.lauf == 1 and e2.statistik.abgewiesen == vorher + 1, tostring(e2.lauf))
 
   local e = kern.empfaenger({}, { kanal = 2, lautstaerke = 1 }, { lokal = true })
   e:paket({ radio = 1, k = 1, typ = "info", name = "Fremd" })
