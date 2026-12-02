@@ -247,7 +247,7 @@ ip.starte(function()
       if not ok then printError(fehler); return end
       print(string.format("GPO gespeichert: [%s] (Ziel: %s, Prio: %d)", gid, pol.target, tonumber(pol.priority) or 100))
       for _, z in ipairs(gpoZeilen(pol.settings)) do print("    " .. z) end
-      print("Gilt ab der naechsten Anmeldung.")
+      print("Gilt ab der naechsten Anmeldung bzw. Token-Erneuerung.")
 
     elseif unter == "del" then
       local gid = args[3] or frage("GPO-ID loeschen: ")

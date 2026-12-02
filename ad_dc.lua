@@ -355,15 +355,23 @@ local function verarbeite(req, clientIp)
 
     local tokStr = krypto.randomHex(24) .. "." .. krypto.hmacSha256(db.dcSecret, uid .. ":" .. tostring(nowMs())):sub(1, 16)
     local expiresAt = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    -- Erneuerungs-Geheimnis: nur der anmeldende Rechner bekommt es. Dienste
+    -- (SMB, AI) sehen nur das Token und koennen es deshalb nicht verlaengern.
+    local renewSecret = krypto.randomHex(32)
     tokens[tokStr] = {
       uid = uid,
       groups = u.groups,
       computerId = req.computerId,
       expiresAt = expiresAt,
+      ip = clientIp,
+      authMode = mode,
+      cardPub = (mode == "smartcard") and u.smartcard.pub or nil,
+      renewSecret = renewSecret,
     }
     return proto.okResp(id, {
       token = tokStr,
       expiresAt = expiresAt,
+      renewSecret = renewSecret,
       user = sichererUser(u),
       gpo = effektiveGpo(u, req.computerId),
     })
@@ -389,6 +397,50 @@ local function verarbeite(req, clientIp)
   elseif op == "token_revoke" then
     if type(req.token) == "string" then tokens[req.token] = nil end
     return proto.okResp(id)
+
+  elseif op == "token_renew_challenge" then
+    -- Erneuerung, Schritt 1: Einmal-Challenge fuer genau dieses Token
+    local t = validiereToken(req.token)
+    if not t or not t.renewSecret then
+      return proto.errResp(id, "ERR_AUTH", "Token ungueltig oder abgelaufen")
+    end
+    local ch = krypto.randomHex(16)
+    challenges[ch] = { zweck = "renew", token = req.token, expiresAt = nowMs() + 30000 }
+    return proto.okResp(id, { challenge = ch })
+
+  elseif op == "token_renew" then
+    -- Erneuerung, Schritt 2: Nachweis mit dem Erneuerungs-Geheimnis
+    local ch = type(req.challenge) == "string" and challenges[req.challenge] or nil
+    challenges[req.challenge or ""] = nil -- Einmalverwendung
+    if not ch or ch.zweck ~= "renew" or ch.token ~= req.token or nowMs() > ch.expiresAt then
+      return proto.errResp(id, "ERR_AUTH", "Challenge ungueltig oder abgelaufen")
+    end
+    -- Token muss noch gelten, das Konto existieren und aktiv sein
+    local t, u = validiereToken(req.token)
+    if not t or not t.renewSecret then
+      return proto.errResp(id, "ERR_AUTH", "Token ungueltig oder abgelaufen")
+    end
+    -- Nur der Rechner, der sich angemeldet hat
+    if t.ip ~= clientIp or tostring(t.computerId) ~= tostring(req.computerId) then
+      return proto.errResp(id, "ERR_AUTH", "Erneuerung nur vom angemeldeten Rechner")
+    end
+    if not krypto.constEq(krypto.hmacSha256(t.renewSecret, proto.renewNachricht(req.challenge)), req.proof) then
+      return proto.errResp(id, "ERR_AUTH", "Nachweis ungueltig")
+    end
+    -- Smartcard-Sitzung: die Karte muss noch zum Konto gehoeren und frei sein
+    if t.authMode == "smartcard" then
+      local sc = u.smartcard
+      if not sc or sc.pub ~= t.cardPub or not sc.enabled then
+        return proto.errResp(id, "ERR_LOCKED", "Smartcard gesperrt oder widerrufen")
+      end
+    end
+    t.expiresAt = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    t.groups = u.groups
+    return proto.okResp(id, {
+      expiresAt = t.expiresAt,
+      user = sichererUser(u),
+      gpo = effektiveGpo(u, t.computerId),
+    })
 
   elseif op == "gpo_get" then
     local t, u = validiereToken(req.token)
@@ -457,6 +509,13 @@ local function verarbeite(req, clientIp)
         db.groups[gName] = { cn = gName, dn = "CN=" .. gName .. ",OU=Groups,DC=ad,DC=local", members = {} }
       end
       db.groups[gName].members[#db.groups[gName].members + 1] = uid
+    end
+    -- Deaktiviertes Konto: laufende Sitzungen enden (keine Erneuerung, auch
+    -- nicht, wenn das Konto spaeter wieder aktiviert wird)
+    if db.users[uid].disabled then
+      for k, tok in pairs(tokens) do
+        if tok.uid == uid then tokens[k] = nil end
+      end
     end
     speichereDb()
     return proto.okResp(id, { user = sichererUser(db.users[uid]) })

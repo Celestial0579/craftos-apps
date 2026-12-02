@@ -100,6 +100,21 @@ function T.fensterText(w, trenner)
   return table.concat(zeilen, trenner or "\n")
 end
 
+-- Netzausfall simulieren: ausgehende Pakete an die genannten Adressen
+-- werden still verworfen (wie ein Rechner, der nicht mehr antwortet).
+-- ip = gemeinsamer IP-Stack. Rueckgabe: Funktion, die die Sperre aufhebt.
+function T.netzSperre(ip, ...)
+  local gesperrt = {}
+  for _, a in ipairs({ ... }) do gesperrt[ip.ipZahl(a)] = true end
+  local original = ip.sendeIp
+  ip.sendeIp = function(ziel, proto, daten, opt)
+    local z = ip.ipZahl(ziel)
+    if z and gesperrt[z] then return true end
+    return original(ziel, proto, daten, opt)
+  end
+  return function() ip.sendeIp = original end
+end
+
 -- Tastatur simulieren: Text tippen und Enter druecken
 function T.tippe(text)
   for c in tostring(text):gmatch(".") do os.queueEvent("char", c) end

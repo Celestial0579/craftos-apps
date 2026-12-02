@@ -142,6 +142,13 @@ function P.scLeseKartenDaten(daten)
   return domain, uid
 end
 
+-- ================= Token-Erneuerung =================
+-- Nachweis fuer token_renew: HMAC mit dem Erneuerungs-Geheimnis der Sitzung
+-- (bekommt nur der angemeldete Rechner, nie ein Dienst) ueber diese Nachricht.
+function P.renewNachricht(challenge)
+  return "ad-renew:v1:" .. tostring(challenge)
+end
+
 function P.errResp(id, code, err)
   return { id = id, ok = false, code = code or "ERR_INTERNAL", err = err or "Fehler" }
 end

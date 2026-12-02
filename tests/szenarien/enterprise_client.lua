@@ -184,8 +184,15 @@ ip.starte(function()
     okU = ad.verifyPassword("alice", "alicepw")
     T.check("UAC: Passwort-Pruefung ok", okU and ad.getToken() == tokVorher)
 
+    -- Smartcard-Sitzung verlaengern klappt, solange die Karte gilt. Die
+    -- Sitzung bleibt am DC gueltig (kein Logout): Nach dem Widerruf der
+    -- Karte darf sie nicht mehr verlaengert werden (siehe Widerruf).
+    local scSitzung = ad.getSession()
+    local okR, errR = ad.erneuern()
+    T.check("Erneuerung: Smartcard-Sitzung mit gueltiger Karte", okR, errR)
+    _G.__ad_session = nil
+
     -- Pocket-Computer faengt Ausstellung ab -> nichts wird registriert
-    ad.logout()
     ad.login("admin", "admin123")
     local bP = ad.scEnrollBegin("bob")
     local abgefangen
@@ -203,6 +210,11 @@ ip.starte(function()
     ad.logout()
     ok = scLogin(karte, "1234")
     T.check("Widerruf: Karte danach ungueltig", not ok)
+    _G.__ad_session = scSitzung
+    okR, errR = ad.erneuern()
+    T.check("Erneuerung: Smartcard-Sitzung nach Widerruf der Karte abgelehnt",
+      not okR and tostring(errR):find("Smartcard", 1, true) ~= nil, errR)
+    ad.logout()
 
     -- ===== SMB =====
     ok = ad.login("alice", "alicepw")
@@ -222,6 +234,79 @@ ip.starte(function()
     T.check("SMB: Pfad-Ausbruch verhindert", raus and not (raus.ok and raus.exists), raus and (raus.err or tostring(raus.exists)))
     ok = pcall(fs.makeDir, "/net/apps/boese")
     T.check("SMB: Schreiben in apps fuer Nutzer verboten", not ok)
+
+    -- ===== Token-Erneuerung (Sitzung verlaengern, solange sie aktiv ist) =====
+    local s0 = ad.getSession()
+    local tok0, ablauf0 = s0.token, s0.expiresAt
+    T.check("Erneuerung: Sitzung hat ein Erneuerungs-Geheimnis", krypto.istHex(s0.renewSecret, 64))
+    T.check("Erneuerung: frische Sitzung noch nicht faellig", not ad.erneuerungFaellig())
+    sleep(0.1)
+    ok, err = ad.erneuern()
+    local s1 = ad.getSession()
+    T.check("Erneuerung: klappt (gleiches Token, spaeterer Ablauf)",
+      ok and s1 ~= nil and s1.token == tok0 and s1.expiresAt > ablauf0, err)
+    local intro = dc({ op = "token_introspect", token = tok0, serviceSecret = "test-secret" })
+    T.check("Erneuerung: Dienste sehen die neue Ablaufzeit, nicht das Geheimnis",
+      intro and intro.valid and s1 and intro.expiresAt == s1.expiresAt and intro.renewSecret == nil)
+    smb.clearCache()
+    f = fs.open("/net/public/willkommen.txt", "r")
+    T.check("Erneuerung: Netzlaufwerk geht mit demselben Token weiter",
+      f ~= nil and f.readAll() == "Hallo aus dem Netzlaufwerk")
+    if f then f.close() end
+    -- Faellig erst ab 80 % der Laufzeit
+    local seit, rest = s1.seit, s1.expiresAt - os.epoch("utc")
+    s1.seit = os.epoch("utc") - 3 * rest   -- 75 % vorbei
+    local bei75 = ad.erneuerungFaellig()
+    s1.seit = os.epoch("utc") - 5 * rest   -- 83 % vorbei
+    local bei83 = ad.erneuerungFaellig()
+    s1.seit = seit
+    T.check("Erneuerung: faellig erst ab 80 % der Laufzeit", not bei75 and bei83)
+
+    local function erneuerung(token, challenge, geheimnis, cid)
+      return { op = "token_renew", token = token, computerId = cid or os.getComputerID(),
+        challenge = challenge, proof = krypto.hmacSha256(geheimnis, proto.renewNachricht(challenge)) }
+    end
+    -- Wer nur das Token kennt (z. B. ein Dienst), kann nicht verlaengern
+    local chR = dc({ op = "token_renew_challenge", token = tok0 })
+    local rR = dc(erneuerung(tok0, chR.challenge, string.rep("0", 64)))
+    T.check("Erneuerung: ohne Erneuerungs-Geheimnis abgelehnt", rR and not rR.ok, rR and rR.err)
+    -- Replay: dieselbe Nachricht zweimal
+    chR = dc({ op = "token_renew_challenge", token = tok0 })
+    local nachricht = erneuerung(tok0, chR.challenge, s1.renewSecret)
+    local rA, rB = dc(nachricht), dc(nachricht)
+    T.check("Erneuerung: Replay derselben Nachricht abgelehnt", rA and rA.ok and rB and not rB.ok, rB and rB.err)
+    -- Anderer Rechner (Computer-ID passt nicht zur Anmeldung)
+    chR = dc({ op = "token_renew_challenge", token = tok0 })
+    rR = dc(erneuerung(tok0, chR.challenge, s1.renewSecret, os.getComputerID() + 100))
+    T.check("Erneuerung: nur vom angemeldeten Rechner", rR and not rR.ok, rR and rR.err)
+    -- Challenge eines anderen Tokens (r1 von oben)
+    chR = dc({ op = "token_renew_challenge", token = r1.token })
+    rR = dc(erneuerung(tok0, chR and chR.challenge, s1.renewSecret))
+    T.check("Erneuerung: Challenge gilt nur fuer ihr Token", chR and chR.ok and rR and not rR.ok, rR and rR.err)
+    -- Abgemeldet: widerrufenes Token wird nicht verlaengert
+    ad.logout()
+    _G.__ad_session = s1
+    ok, err = ad.erneuern()
+    T.check("Erneuerung: widerrufenes Token abgelehnt", not ok, err)
+    _G.__ad_session = nil
+    -- Deaktiviertes Konto: keine Verlaengerung
+    ad.login("alice", "alicepw")
+    local aliceSitzung = ad.getSession()
+    _G.__ad_session = nil
+    ad.login("admin", "admin123")
+    local aus1 = ad.upsertUser({ uid = "alice", disabled = true })
+    ad.logout()
+    _G.__ad_session = aliceSitzung
+    ok, err = ad.erneuern()
+    T.check("Erneuerung: deaktiviertes Konto wird nicht verlaengert", aus1 ~= nil and not ok, err)
+    _G.__ad_session = nil
+    ad.login("admin", "admin123")
+    ad.upsertUser({ uid = "alice", disabled = false })
+    ad.logout()
+    intro = dc({ op = "token_introspect", token = aliceSitzung.token, serviceSecret = "test-secret" })
+    T.check("Erneuerung: Deaktivieren widerruft die Sitzungen des Kontos", intro and intro.valid == false)
+    ok, err = ad.login("alice", "alicepw")
+    T.check("Erneuerung: nach Reaktivierung neue Anmeldung moeglich", ok, err)
 
     -- ===== AI-Gateway (Backend-Attrappe statt OpenAI, kein Internet) =====
     local ai = require("ai_client")

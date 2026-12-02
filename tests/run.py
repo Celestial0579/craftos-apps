@@ -57,7 +57,7 @@ SZENARIEN = {
     ],
     "desktop": [
         (0, "szenarien/server/dns.lua"),
-        (1, "szenarien/server/dc.lua"),
+        (1, "szenarien/server/dc_kurz.lua"),
         (2, "szenarien/server/smb.lua"),
         (3, "szenarien/desktop_client.lua"),
     ],

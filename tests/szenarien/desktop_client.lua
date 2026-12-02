@@ -116,6 +116,24 @@ end, function()
       for _, n in ipairs(fs.list("/")) do if n == "net" then return true end end
     end, 10))
 
+    -- ===== Token-Erneuerung (Token gilt in diesem Szenario nur 30 s) =====
+    local s0 = sitzung()
+    local tok0, ablauf0 = s0.token, s0.expiresAt
+    local ueberAblauf = warteBis(function() return os.epoch("utc") > ablauf0 + 2000 end, 45)
+    local s1 = sitzung()
+    T.check("Erneuerung: Desktop bleibt ueber die Token-Laufzeit hinaus angemeldet",
+      ueberAblauf and s1 ~= nil and s1.token == tok0 and s1.expiresAt > ablauf0
+      and not bildText():find("gesperrt", 1, true), bildText())
+    -- DC nicht erreichbar: keine Erneuerung, beim Ablauf sperrt der Desktop
+    local netzFrei = T.netzSperre(require("ipstack"), "10.0.0.10")
+    local ablauf1 = s1 and s1.expiresAt or 0
+    local gesperrt = warteBis(function() return bildText():find("Desktop gesperrt", 1, true) ~= nil end, 45)
+    T.check("Ablauf: ohne DC keine Erneuerung, Desktop sperrt beim Ablauf",
+      gesperrt and sitzung() == nil and os.epoch("utc") >= ablauf1, bildText())
+    netzFrei()
+    tippe("alice"); warte(0.5); tippe("alicepw")
+    T.check("Ablauf: danach wieder Anmeldung", warteBis(function() return sitzung() ~= nil end, 15))
+
     -- Smartcard fuer alice am DC registrieren (als Admin, ohne Desktop-UI)
     local ip = require("ipstack")
     local proto = require("ent_proto")

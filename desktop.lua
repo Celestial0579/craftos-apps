@@ -382,8 +382,9 @@ local function zeichneTaskleiste()
   elseif netzFehler then
     uhr = " Netzfehler |" .. uhr
   end
-  if adMod and adMod.isLoggedIn() then
-    uhr = " [" .. adMod.getSession().user.uid .. "] |" .. uhr
+  local s = adMod and adMod.getSession()
+  if s and s.user then
+    uhr = " [" .. tostring(s.user.uid) .. "] |" .. uhr
   end
   local x = 9
   local f = fokus()
@@ -1015,6 +1016,9 @@ local function enterpriseStarten()
 
   smbMod = ladeModul("smb_client")
   if smbMod then starteDienst("smb", smbMod.daemon) end
+  -- Token vor Ablauf erneuern (bei 80 % der Laufzeit); klappt das nicht,
+  -- sperrt der Sekundentakt den Desktop wie bisher beim Ablauf
+  if adMod.daemon then starteDienst("ad", adMod.daemon) end
 
   -- Auf DHCP warten (max 3s), falls noch keine IP vorhanden
   if netz.cfg and netz.cfg.dhcp and not netz.meineIp() then
@@ -1270,6 +1274,10 @@ local function hauptschleife()
       -- Monitor-Betrieb: Maus des Computers ignorieren
     elseif typ == "desktop_neu" then
       neuZeichnen = true
+    elseif typ == "ad_sitzung_erneuert" then
+      -- GPO und Gruppen kommen bei der Erneuerung frisch vom DC
+      neuZeichnen = true
+      anAlle(e)
     elseif typ == "term_resize" or (typ == "monitor_resize" and e[2] == monitorName) then
       W, H = native.getSize()
       for _, a in ipairs(apps) do platziere(a) end

@@ -127,8 +127,9 @@ Persistiert auf dem DC:
    Anfrage (Smartcard):
    `{ id, op = "auth_verify", computerId = 5, mode = "smartcard", challenge = "...", pub = "<64hex>", signature = "<128hex>", pinProof = "<64hex>" }`
    Antwort:
-   `{ id, ok = true, token = "<64hex>", expiresAt = <epoch_ms>, user = { uid, displayName, groups }, gpo = { ... } }`
+   `{ id, ok = true, token = "<64hex>", expiresAt = <epoch_ms>, renewSecret = "<64hex>", user = { uid, displayName, groups }, gpo = { ... } }`
    Fehlercodes: `ERR_AUTH` (falsch), `ERR_LOCKED` (Bremse/Sperre aktiv).
+   `renewSecret` bekommt nur der anmeldende Rechner (für die Token-Erneuerung, siehe B). Es wird nie an Dienste weitergegeben; `token_introspect` liefert es nicht.
 4. **Schutz gegen Raten:**
    - Passwort: nach `maxPasswordFails` (Standard 5) Fehlversuchen wird das Konto 30 s gebremst, danach jeweils doppelt so lange (max. 15 min).
    - Smartcard: nach `maxSmartcardFails` (Standard 5) falschen PINs wird die Karte gesperrt, bis ein Admin sie entsperrt.
@@ -141,6 +142,18 @@ Persistiert auf dem DC:
 - **`token_revoke`** (Logout / Auto-Lock):
   `{ id, op = "token_revoke", token = "..." }`
   → `{ id, ok = true }`
+- **Token-Erneuerung** (zweistufig, verlängert das Token an Ort und Stelle – gleiches Token, neue Ablaufzeit; SMB-Handles und -Locks bleiben gültig):
+  1. **`token_renew_challenge`**: `{ id, op = "token_renew_challenge", token }` → `{ id, ok = true, challenge = "<32hex>" }`
+     *(Nur für ein gültiges, nicht abgelaufenes Token eines aktiven Kontos. Die Challenge gilt 30 s, einmal, nur für dieses Token und nur für die Erneuerung.)*
+  2. **`token_renew`**: `{ id, op = "token_renew", token, computerId, challenge, proof }`
+     mit `proof = hmacSha256(renewSecret, "ad-renew:v1:" .. challenge)`
+     → `{ id, ok = true, expiresAt = <epoch_ms>, user = {...}, gpo = {...} }` (Gruppen und GPO frisch vom DC)
+  - Der DC prüft: Challenge (Zweck, Token, Alter, Einmalverwendung), Token noch gültig, Konto vorhanden und aktiv, Anfrage von derselben IP und `computerId` wie bei der Anmeldung, `proof` passt.
+  - Smartcard-Sitzungen: Die Karte muss noch zum Konto gehören und freigegeben sein, sonst `ERR_LOCKED` (gesperrte oder widerrufene Karte verlängert nichts).
+  - Fehler: `ERR_AUTH` (Token/Challenge/Nachweis/Rechner), `ERR_LOCKED` (Karte). Ein Dienst, der nur das Token sieht, kann es nicht verlängern; ein mitgeschnittener `token_renew` lässt sich nicht wiederholen.
+  - Die Bremse gegen Passwort-Raten verhindert die Erneuerung nicht (sonst könnte ein Angreifer mit falschen Passwörtern fremde Sitzungen beenden).
+  - Wird ein Konto deaktiviert (`ldap_upsert_user` mit `disabled = true`) oder gelöscht, verwirft der DC sofort alle Tokens des Kontos.
+  - Client (`ad_client`): `erneuerungFaellig()` ab 80 % der Laufzeit, `erneuern()`, `daemon()` (Hintergrunddienst; bei nicht erreichbarem DC neue Versuche bis zum Ablauf, bei Ablehnung keine weiteren Versuche – die Sitzung läuft dann normal ab).
 
 #### C. Verzeichnis- & GPO-Operationen (Admin-Token erforderlich für Schreibzugriffe)
 - **`ldap_search`**: `{ id, op = "ldap_search", token, baseDn, filter }` → `{ id, ok = true, entries = {...} }`
@@ -152,7 +165,7 @@ Persistiert auf dem DC:
 - **`gpo_set`**: `{ id, op = "gpo_set", token, policy = {...} }` → `{ id, ok = true }`
   *(Legt die GPO an oder ersetzt die mit gleicher `id`. `id` aus Buchstaben, Ziffern, `_` und `-`; `target` Text, `priority` Zahl, `settings` Tabelle – sonst `ERR_BAD_REQUEST`.)*
 - **`gpo_delete`**: `{ id, op = "gpo_delete", token, gpoId }` → `{ id, ok = true }` *(die `default_domain`-GPO lässt sich nicht löschen)*
-- Kommandozeile: `ad_admin gpo` (anzeigen), `ad_admin gpo set <id> [ziel] [prio] [schluessel=wert ...]`, `ad_admin gpo del <id>`. GPOs gelten ab der nächsten Anmeldung.
+- Kommandozeile: `ad_admin gpo` (anzeigen), `ad_admin gpo set <id> [ziel] [prio] [schluessel=wert ...]`, `ad_admin gpo del <id>`. GPOs gelten ab der nächsten Anmeldung bzw. Token-Erneuerung.
 
 ---
 
@@ -237,6 +250,7 @@ Weitere Admin-Operationen: `user_set_smartcard { uid, unlockOnly = true }` (ents
 ### 5.4 Desktop-Integration (`desktop.lua`)
 - Wenn `ad_client` installiert/konfiguriert ist (`/etc/ad.cfg` existiert):
   - **Login-Screen:** Blockiert den Desktop vor dem Start der User-Apps und lässt sich nicht mit Strg+T beenden. Benutzer + Passwort oder – wenn ein NFC Reader angeschlossen ist – Karte durchziehen und PIN eingeben.
+  - **Token-Erneuerung:** Der Desktop startet `ad_client.daemon` als Hintergrunddienst. Er verlängert das Token bei 80 % seiner Laufzeit (`token_renew`, siehe 3.2 B). Klappt das nicht (DC nicht erreichbar, Konto deaktiviert, Karte gesperrt), sperrt der Desktop wie bisher, sobald das Token abläuft. Gruppen und GPO aus der Erneuerung gelten sofort (Symbole und Startmenü werden neu gezeichnet).
   - **Auto-Lock:** Die eigene Karte erneut durchziehen, den Leser abbauen oder ein abgelaufenes Token sperren sofort:
     1. `smb_client.releaseAllLocks()`,
     2. `ad_client.logout()` (`token_revoke`),

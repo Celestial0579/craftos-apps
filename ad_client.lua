@@ -66,6 +66,23 @@ function A.isAdmin()
   return false
 end
 
+-- Neue Sitzung aus der Antwort von auth_verify. "seit" = Beginn der
+-- aktuellen Laufzeit (fuer die Erneuerung bei 80 %).
+local function neueSitzung(resp, authMode, extra)
+  local s = {
+    token = resp.token,
+    expiresAt = resp.expiresAt,
+    renewSecret = resp.renewSecret,
+    seit = os.epoch("utc"),
+    user = resp.user,
+    gpo = resp.gpo or {},
+    authMode = authMode,
+  }
+  for k, v in pairs(extra or {}) do s[k] = v end
+  _G.__ad_session = s
+  return s
+end
+
 local function doAuth(uid, mode, extra, calcProof)
   uid = tostring(uid or ""):lower()
   if uid == "" then return nil, "Benutzername fehlt" end
@@ -103,14 +120,7 @@ function A.login(uid, password)
     return krypto.hmacSha256(passHash, ch.challenge)
   end)
   if not resp then return false, err end
-  _G.__ad_session = {
-    token = resp.token,
-    expiresAt = resp.expiresAt,
-    user = resp.user,
-    gpo = resp.gpo or {},
-    authMode = "password",
-  }
-  return true, _G.__ad_session
+  return true, neueSitzung(resp, "password")
 end
 
 -- Smartcard-Anmeldung (NFC). Zweistufig, damit die Oberflaeche zwischen
@@ -144,16 +154,7 @@ end
 function A.scVerify(ch, sigHex, pubHex, pin, leserName)
   local resp, err, code = scVerifyRoh(ch, sigHex, pubHex, pin)
   if not resp then return false, err, code end
-  _G.__ad_session = {
-    token = resp.token,
-    expiresAt = resp.expiresAt,
-    user = resp.user,
-    gpo = resp.gpo or {},
-    authMode = "smartcard",
-    cardPub = pubHex,
-    reader = leserName,
-  }
-  return true, _G.__ad_session
+  return true, neueSitzung(resp, "smartcard", { cardPub = pubHex, reader = leserName })
 end
 
 -- UAC mit Smartcard: prueft, ohne die aktive Sitzung zu ersetzen
@@ -178,14 +179,7 @@ function A.loginService(keyPath)
     return krypto.hmacSha256(kd.passHash, ch.challenge)
   end)
   if not resp then return false, err end
-  _G.__ad_session = {
-    token = resp.token,
-    expiresAt = resp.expiresAt,
-    user = resp.user,
-    gpo = resp.gpo or {},
-    authMode = "service",
-  }
-  return true, _G.__ad_session
+  return true, neueSitzung(resp, "service")
 end
 
 -- UAC / Sudo-Pruefung ohne bestehende Session zu ueberschreiben
@@ -206,6 +200,65 @@ function A.logout()
   _G.__ad_session = nil
   if s and s.token then
     pcall(dcCall, { op = "token_revoke", token = s.token }, 5)
+  end
+end
+
+-- ================= Token-Erneuerung =================
+-- Faellig bei 80 % der Laufzeit (nur Sitzungen mit Erneuerungs-Geheimnis)
+function A.erneuerungFaellig(s)
+  s = s or A.getSession()
+  if not s or not s.renewSecret or not s.expiresAt then return false end
+  local seit = s.seit or os.epoch("utc")
+  return os.epoch("utc") >= seit + (s.expiresAt - seit) * 0.8
+end
+
+-- Verlaengert die laufende Sitzung am DC (gleiches Token, neue Ablaufzeit;
+-- Benutzerdaten und GPO kommen frisch mit). Rueckgabe: ok, fehler, code
+function A.erneuern()
+  local s = A.getSession()
+  if not s then return false, "Nicht angemeldet" end
+  if not s.renewSecret then return false, "Sitzung ohne Erneuerungs-Geheimnis" end
+  local ch, err = dcCall({ op = "token_renew_challenge", token = s.token }, 10)
+  if not ch then return false, err end
+  if not ch.ok then return false, ch.err or "Erneuerung abgelehnt", ch.code end
+  local resp, err2 = dcCall({
+    op = "token_renew",
+    token = s.token,
+    computerId = os.getComputerID(),
+    challenge = ch.challenge,
+    proof = krypto.hmacSha256(s.renewSecret, proto.renewNachricht(ch.challenge)),
+  }, 10)
+  if not resp then return false, err2 end
+  if not resp.ok then return false, resp.err or "Erneuerung abgelehnt", resp.code end
+  -- Inzwischen abgemeldet oder anderer Benutzer: nichts uebernehmen
+  if _G.__ad_session ~= s then return false, "Sitzung hat gewechselt" end
+  s.expiresAt = resp.expiresAt
+  s.seit = os.epoch("utc")
+  s.user = resp.user or s.user
+  s.gpo = resp.gpo or s.gpo
+  os.queueEvent("ad_sitzung_erneuert")
+  return true, s
+end
+
+-- Hintergrunddienst (z. B. im Desktop): erneuert die Sitzung bei 80 % der
+-- Laufzeit. Ist der DC nicht erreichbar, wird bis zum Ablauf mehrmals neu
+-- versucht. Lehnt der DC ab (Konto deaktiviert, Token widerrufen, Karte
+-- gesperrt), bleibt es dabei: Die Sitzung laeuft dann normal ab.
+function A.daemon()
+  while true do
+    local s = A.getSession()
+    local pause = 1
+    if s and not s.erneuerungAbgelehnt and A.erneuerungFaellig(s) then
+      local ok, err, code = A.erneuern()
+      if not ok and _G.__ad_session == s then
+        if code == "ERR_AUTH" or code == "ERR_LOCKED" or code == "ERR_FORBIDDEN" then
+          s.erneuerungAbgelehnt = err or true
+        else
+          pause = math.max(1, math.min(30, (s.expiresAt - os.epoch("utc")) / 4000))
+        end
+      end
+    end
+    sleep(pause)
   end
 end
 
