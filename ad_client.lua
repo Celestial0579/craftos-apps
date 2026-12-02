@@ -195,12 +195,24 @@ function A.verifyPassword(uid, password)
 end
 
 
-function A.logout()
+-- Nur lokal abmelden (sofort, ohne Netz) und die bisherige Sitzung
+-- zurueckgeben. Das Token widerruft der Aufrufer danach mit A.widerrufen -
+-- z. B. im Hintergrund, damit ein nicht erreichbarer DC nichts aufhaelt.
+function A.abmeldenLokal()
   local s = _G.__ad_session
   _G.__ad_session = nil
-  if s and s.token then
-    pcall(dcCall, { op = "token_revoke", token = s.token }, 5)
-  end
+  return s
+end
+
+function A.widerrufen(token, timeout)
+  if type(token) ~= "string" then return false end
+  local ok, resp = pcall(dcCall, { op = "token_revoke", token = token }, timeout or 5)
+  return ok and type(resp) == "table" and resp.ok == true
+end
+
+function A.logout()
+  local s = A.abmeldenLokal()
+  if s and s.token then A.widerrufen(s.token) end
 end
 
 -- ================= Token-Erneuerung =================

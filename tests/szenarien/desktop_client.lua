@@ -86,6 +86,79 @@ local function schliesse(name)
   return y ~= nil and warteBis(function() return fenster(name) == nil end, 5)
 end
 
+-- Eintrag im Startmenue anklicken. Das Menue steht unten links; von unten
+-- suchen, damit eine gleichnamige Titelleiste weiter oben nicht stoert.
+local function menuePunkt(text)
+  klick(2, H)
+  local y
+  warteBis(function()
+    for i = H - 1, 1, -1 do
+      if zeile(i):sub(1, #text + 1) == " " .. text then y = i; return true end
+    end
+  end, 5)
+  if y then klick(2, y) end
+  return y ~= nil
+end
+
+-- Ueber das Startmenue sperren. Rueckgabe: Sekunden bis zum Sperrdialog
+local function sperren(maxSek)
+  local t0 = os.clock()
+  if not menuePunkt("Sperren / Abmelden") then return nil end
+  if warteBis(function() return bildText():find("Desktop gesperrt", 1, true) ~= nil end, maxSek or 15) then
+    return os.clock() - t0
+  end
+end
+
+local function anmelden(uid, pw)
+  tippe(uid); warte(0.5); tippe(pw)
+  return warteBis(function()
+    local s = sitzung()
+    return s ~= nil and s.user.uid == uid
+  end, 20)
+end
+
+-- Anzahl Bildschirmzellen (ohne Taskleiste) mit dieser Hintergrundfarbe
+local function zellen(farbe)
+  local i, f = 1, farbe
+  while f > 1 do f = f / 2; i = i + 1 end
+  local zeichen = ("0123456789abcdef"):sub(i, i)
+  local n = 0
+  for y = 1, H - 1 do
+    local _, _, hg = bild.getLine(y)
+    for _ in (hg or ""):gmatch(zeichen) do n = n + 1 end
+  end
+  return n
+end
+-- Desktop-Hintergrund in dieser Farbe (Fenster und Symbole decken einen Teil ab)
+local function hintergrund(farbe) return zellen(farbe) >= 200 end
+
+local function liesTabelle(pfad)
+  if not fs.exists(pfad) then return nil end
+  local f = fs.open(pfad, "r")
+  if not f then return nil end
+  local t = textutils.unserialize(f.readAll() or "")
+  f.close()
+  return t
+end
+-- lokale Kopie des Roaming-Profils: { cfg = {...}, offen = bool }
+local function lokalesProfil(uid) return liesTabelle("/.profile/" .. uid .. ".cfg") or {} end
+-- Profil auf dem Fileserver (mit der gerade aktiven Sitzung gelesen)
+local function serverProfil(uid) return liesTabelle("/net/profiles/" .. uid .. "/desktop.cfg") end
+
+-- Einstellungsfenster: Farbe Nr. i (Reihenfolge wie in desktop.lua) anklicken.
+-- Die Beschriftung "Hintergrundfarbe:" steht im Fenster bei (2, 2).
+local LILA, HELLGRUEN = 11, 6
+local function waehleFarbe(i)
+  for y = 1, H - 1 do
+    local x = zeile(y):find("Hintergrundfarbe:", 1, true)
+    if x then
+      klick(x + ((i - 1) % 8) * 3, y + 1 + math.floor((i - 1) / 8))
+      return true
+    end
+  end
+  return false
+end
+
 -- Desktop mit Accelerator/Leser-Attrappen; Ausstellen erledigt der Test selbst
 -- am DC, deshalb hier eine bereits beschriebene Karte mit bekanntem Schluessel.
 local karte = {}
@@ -213,8 +286,25 @@ end, function()
     T.check("alice: Fenster schliessen", schliesse("Dateien"), bildText())
     T.check("alice: Terminal geoeffnet", oeffne("Terminal"), bildText())
 
-    -- Sperren; am Sperrbildschirm setzt ein Admin (eigene Sitzung im
-    -- Hintergrund) per ad_admin eine Kiosk-GPO fuer bob
+    -- ===== Sperren, waehrend ein Fenster auf den Fileserver wartet =====
+    -- Der Fileserver antwortet nicht, ein Programm im Terminal haengt in
+    -- einem /net-Zugriff. Sichern und Lock-Freigabe beim Sperren muessen
+    -- trotzdem nach ihrem Zeitlimit aufgeben (frueher: Verklemmung, der
+    -- Desktop blieb fuer immer stehen).
+    local f = fs.open("/netwarte.lua", "w")
+    f.write('print(fs.exists("/net/public/warte-' .. os.epoch("utc") .. '.txt"))')
+    f.close()
+    warte(1)
+    local smbFrei = T.netzSperre(ip, "10.0.0.11")
+    tippe("/netwarte.lua")
+    warte(1)
+    local dauer = sperren(30)
+    smbFrei()
+    T.check("Sperren haengt nicht, waehrend ein Fenster auf den Fileserver wartet",
+      dauer ~= nil and dauer < 10, dauer and string.format("%.1f s", dauer) or bildText())
+
+    -- Am Sperrbildschirm setzt ein Admin (eigene Sitzung im Hintergrund)
+    -- per ad_admin eine Kiosk-GPO fuer bob
     adMod.logout()
     T.check("Sperrbildschirm erscheint", warteBis(function()
       return bildText():find("Desktop gesperrt", 1, true) ~= nil
@@ -265,6 +355,74 @@ end, function()
     warte(1.5)
     T.check("bob: Strg+T beendet das Programm nicht",
       not bildText():find("Beendet", 1, true) and fenster("Dateien") ~= nil, bildText())
+
+    -- ===== Roaming-Profil (GPO roamingProfile) =====
+    -- Speichern: sofort lokal und auf dem Fileserver
+    schliesse("Dateien")
+    T.check("Profil: Einstellungen ueber das Startmenue geoeffnet", menuePunkt("Einstellungen")
+      and warteBis(function() return bildText():find("Hintergrundfarbe:", 1, true) ~= nil end, 5), bildText())
+    waehleFarbe(LILA)
+    T.check("Profil: Aenderung lokal gespeichert und hochgeladen", warteBis(function()
+      local l = lokalesProfil("bob")
+      return l.cfg and l.cfg.hintergrund == colors.purple and l.offen == false
+    end, 10), textutils.serialize(lokalesProfil("bob")))
+    local sp = serverProfil("bob")
+    T.check("Profil: Fileserver hat die neue Farbe", sp and sp.hintergrund == colors.purple, textutils.serialize(sp))
+    T.check("Profil: Desktop zeigt die neue Farbe", warteBis(function() return hintergrund(colors.purple) end, 5), bildText())
+
+    -- Fileserver weg: Aenderung bleibt lokal als "offen" stehen
+    smbFrei = T.netzSperre(ip, "10.0.0.11")
+    waehleFarbe(HELLGRUEN)
+    local zeigtNeu = warteBis(function() return hintergrund(colors.lime) end, 12)
+    local l = lokalesProfil("bob")
+    T.check("Profil: ohne Fileserver Aenderung lokal und als offen markiert",
+      zeigtNeu and l.cfg and l.cfg.hintergrund == colors.lime and l.offen == true, textutils.serialize(l))
+    smbFrei()
+    -- Fileserver wieder da (hat noch lila); Sperren holt das Hochladen nach
+    sp = nil
+    warteBis(function() sp = serverProfil("bob"); return sp ~= nil end, 20)
+    T.check("Profil: Fileserver hat noch den alten Stand", sp and sp.hintergrund == colors.purple, textutils.serialize(sp))
+    dauer = sperren(20)
+    l = lokalesProfil("bob")
+    T.check("Profil: beim Sperren hochgeladen", dauer ~= nil and l.offen == false,
+      (dauer and string.format("%.1f s ", dauer) or "") .. textutils.serialize(l))
+    okAdmin = adMod.login("admin", "admin123")
+    sp = okAdmin and serverProfil("bob")
+    T.check("Profil: Fileserver hat nach dem Sperren die neue Farbe (als Admin gelesen)",
+      sp and sp.hintergrund == colors.lime, textutils.serialize(sp))
+    adMod.logout()
+
+    -- Benutzerwechsel: alice bekommt nicht bobs Einstellungen. Danach bob
+    -- ohne lokale Kopie: Profil kommt vom Fileserver.
+    fs.delete("/.profile/bob.cfg")
+    T.check("Profil: alice angemeldet", anmelden("alice", "alicepw"))
+    T.check("Profil: alice hat die Einstellungen des Rechners, nicht die von bob",
+      warteBis(function() return hintergrund(colors.cyan) end, 10) and zellen(colors.lime) < 100, bildText())
+    sperren(20)
+    T.check("Profil: bob wieder angemeldet", anmelden("bob", "bobpw"))
+    T.check("Profil: bob bekommt sein Profil vom Fileserver", warteBis(function()
+      return hintergrund(colors.lime)
+    end, 10) and (lokalesProfil("bob").cfg or {}).hintergrund == colors.lime, bildText())
+
+    -- Fileserver beim Sperren nicht erreichbar: Sperren nach Zeitlimit,
+    -- Anmelden mit der lokalen Kopie
+    smbFrei = T.netzSperre(ip, "10.0.0.11")
+    dauer = sperren(30)
+    T.check("Sperren ohne Fileserver: Sperrbildschirm nach Zeitlimit",
+      dauer ~= nil and dauer < 10 and sitzung() == nil, dauer and string.format("%.1f s", dauer) or bildText())
+    T.check("Anmelden ohne Fileserver", anmelden("bob", "bobpw"))
+    T.check("Profil: ohne Fileserver gilt die lokale Kopie",
+      warteBis(function() return hintergrund(colors.lime) end, 15), bildText())
+    smbFrei()
+
+    -- DC beim Sperren nicht erreichbar: sofort gesperrt, das Token
+    -- widerruft ein Hintergrunddienst
+    local dcFrei = T.netzSperre(ip, "10.0.0.10")
+    dauer = sperren(20)
+    T.check("Sperren ohne DC: sofort gesperrt", dauer ~= nil and dauer < 4 and sitzung() == nil,
+      dauer and string.format("%.1f s", dauer) or bildText())
+    dcFrei()
+    T.check("Nach dem DC-Ausfall wieder Anmeldung", anmelden("bob", "bobpw"))
   end)
   warte(3600)
 end)

@@ -72,11 +72,46 @@ local function invalidierePfad(p)
   listCache[parent] = nil
 end
 
+-- ================= Zeitlimit =================
+-- Zeitbudget je Coroutine (z. B. Profil sichern beim Sperren): Netz-
+-- Wartezeiten werden darauf gekuerzt, danach scheitern Aufrufe sofort.
+-- Ohne Limit gelten die normalen Zeiten (Verbinden 6 s, Antwort 15 s).
+local fristen = setmetatable({}, { __mode = "k" })
+
+local function restzeit()
+  local f = fristen[coroutine.running()]
+  return f and (f - os.clock()) or nil
+end
+
+local function abgelaufen()
+  local rest = restzeit()
+  return rest ~= nil and rest <= 0
+end
+
+local function wartezeit(normal)
+  local rest = restzeit()
+  if not rest then return normal end
+  return math.max(0.1, math.min(normal, rest))
+end
+
+-- fn(...) mit hoechstens `sekunden` fuer alle SMB-Zugriffe ausfuehren.
+-- Rueckgabe wie pcall: ok, Ergebnisse bzw. Fehler.
+function C.mitZeitlimit(sekunden, fn, ...)
+  local co = coroutine.running()
+  local vorher = fristen[co]
+  local neu = os.clock() + sekunden
+  if vorher and vorher < neu then neu = vorher end   -- verschachtelt: engeres Limit
+  fristen[co] = neu
+  local erg = table.pack(pcall(fn, ...))
+  fristen[co] = vorher
+  return table.unpack(erg, 1, erg.n)
+end
+
 local function verbindung()
   if sock and sock:offen() then return sock end
   local cfg = ladeCfg()
   local host, port = proto.resolveService(ip, "_smb._tcp." .. cfg.domain, cfg.host, cfg.port)
-  local s, err = proto.verbinde(ip, host, port, 6)
+  local s, err = proto.verbinde(ip, host, port, wartezeit(6))
   if not s then return nil, err end
   sock = s
   return sock
@@ -85,7 +120,12 @@ end
 local function rpc(req)
   local tok = ad.getToken()
   if not tok then return nil, "Nicht angemeldet" end
-  while busy do krypto.yield() end
+  -- Ein Aufruf zur Zeit (eine Verbindung); mit Zeitlimit nur begrenzt warten
+  while busy do
+    if abgelaufen() then return nil, "Zeitlimit ueberschritten" end
+    krypto.yield()
+  end
+  if abgelaufen() then return nil, "Zeitlimit ueberschritten" end
   busy = true
   req.id = proto.nextReqId()
   req.token = tok
@@ -95,13 +135,15 @@ local function rpc(req)
     if not s then return nil, err end
     local ok, sErr = proto.sendMsg(s, req)
     if not ok then
-      s:schliessen(); sock = nil
+      s:schliessen(true); sock = nil
       return nil, sErr
     end
     while true do
-      local resp, rErr = proto.recvMsg(s, 15)
+      local resp, rErr = proto.recvMsg(s, wartezeit(15))
       if not resp then
-        s:schliessen(); sock = nil
+        -- Keine Antwort: Verbindung verwerfen (eine spaete Antwort darf nicht
+        -- beim naechsten Aufruf ankommen), ohne auf die Gegenseite zu warten
+        s:schliessen(true); sock = nil
         return nil, rErr
       end
       -- Antwort auf eine fruehere, abgebrochene Anfrage: ueberspringen
@@ -114,7 +156,7 @@ local function rpc(req)
   -- Verbindung verwerfen, auf der die Antwort noch aussteht
   local ok, resp, err = pcall(function()
     local r, e = versuch()
-    if not r then
+    if not r and not abgelaufen() then
       r, e = versuch()   -- einmaliger Reconnect-Versuch
     end
     return r, e

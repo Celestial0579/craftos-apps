@@ -203,13 +203,14 @@ Jede Anfrage enthält `token` (AD-Session-Token). Der Server validiert das Token
 ### 4.3 Atomares File-Locking
 - Schreibmodi (`"w"`, `"a"`) erwerben automatisch ein **exklusives Lock** (`ttl = 60` s); Lesemodi (`"r"`) ein **Shared-Lock**.
 - Verwaiste Locks (z. B. nach Client-Absturz) verfallen nach `60` s automatisch, sofern der Client-Daemon sie nicht per `smb_lock_renew` (alle `25` s) verlängert.
-- Beim Auto-Lock (siehe 5.4) oder Logout ruft der Client sofort `smb_release_locks` auf.
+- Beim Auto-Lock (siehe 5.4) oder Logout ruft der Client sofort `smb_release_locks` auf (mit Zeitlimit; scheitert es, verfallen die Locks nach ihrer `ttl`).
 
 ### 4.4 `/net`-VFS-Overlay (`smb_client.lua`)
 - Wrappt die globale `fs`-API (`fs.list`, `fs.exists`, `fs.isDir`, `fs.isReadOnly`, `fs.getSize`, `fs.open`, `fs.makeDir`, `fs.delete`, `fs.move`, `fs.copy`, `fs.getDir`, `fs.attributes`, `fs.getFreeSpace`) und hält eine persistente TCP-Verbindung mit automatischem Reconnect.
 - Alle Pfade außerhalb von `/net` werden unverändert an die Original-`fs`-Funktionen durchgereicht.
 - Pfade unter `/net` werden über `smb_server` abgewickelt (mit 2 s Metadaten-/Listen-Cache, der bei Mutationen invalidiert wird).
 - `fs.open("/net/...", "r"|"w"|"a")` liefert ein standardkonformes CraftOS-File-Handle (`read`, `readLine`, `readAll`, `write`, `writeLine`, `flush`, `close`), das intern Chunking nutzt.
+- **Zeitlimit:** `smb_client.mitZeitlimit(sekunden, fn, ...)` führt `fn` mit einem Zeitbudget für alle SMB-Zugriffe der aufrufenden Coroutine aus (Rückgabe wie `pcall`). Verbindungsaufbau, Antwort-Wartezeit und das Warten auf eine belegte Verbindung werden auf die Restzeit gekürzt; danach schlagen Zugriffe sofort fehl (kein Reconnect-Versuch mehr). Ohne Limit gelten 6 s (Verbinden) und 15 s (Antwort). Eine Verbindung ohne Antwort wird verworfen, ohne auf die Gegenseite zu warten.
 
 ---
 
@@ -251,11 +252,20 @@ Weitere Admin-Operationen: `user_set_smartcard { uid, unlockOnly = true }` (ents
 - Wenn `ad_client` installiert/konfiguriert ist (`/etc/ad.cfg` existiert):
   - **Login-Screen:** Blockiert den Desktop vor dem Start der User-Apps und lässt sich nicht mit Strg+T beenden. Benutzer + Passwort oder – wenn ein NFC Reader angeschlossen ist – Karte durchziehen und PIN eingeben.
   - **Token-Erneuerung:** Der Desktop startet `ad_client.daemon` als Hintergrunddienst. Er verlängert das Token bei 80 % seiner Laufzeit (`token_renew`, siehe 3.2 B). Klappt das nicht (DC nicht erreichbar, Konto deaktiviert, Karte gesperrt), sperrt der Desktop wie bisher, sobald das Token abläuft. Gruppen und GPO aus der Erneuerung gelten sofort (Symbole und Startmenü werden neu gezeichnet).
-  - **Auto-Lock:** Die eigene Karte erneut durchziehen, den Leser abbauen oder ein abgelaufenes Token sperren sofort:
-    1. `smb_client.releaseAllLocks()`,
-    2. `ad_client.logout()` (`token_revoke`),
-    3. Lock-Screen.
-  - **GPO-Anwendung:** Wendet `pathExtra`, `netDrives`, `lockdown` (inkl. Blockierung von `terminate` in Apps für Nicht-Admins und Filterung erlaubter Apps) und Roaming Profiles (`/net/profiles/<uid>/desktop.cfg`) an.
+  - **Auto-Lock:** „Sperren / Abmelden“ im Startmenü, die eigene Karte erneut durchziehen, den Leser abbauen oder ein abgelaufenes Token sperren sofort:
+    1. Bildschirm abdecken („Desktop wird gesperrt …“),
+    2. offene Profiländerungen hochladen und `smb_client.releaseAllLocks()` – zusammen höchstens 5 s (`smb_client.mitZeitlimit`), auch wenn der Fileserver nicht antwortet oder ein Fenster gerade auf `/net` wartet,
+    3. lokal abmelden (`ad_client.abmeldenLokal()`),
+    4. `token_revoke` in einem Hintergrunddienst (`ad_client.widerrufen`), damit ein nicht erreichbarer DC den Lock-Screen nicht aufhält,
+    5. Lock-Screen.
+  - **Desktop beenden, Neu starten, Herunterfahren:** wie Auto-Lock, aber `token_revoke` sofort (höchstens 3 s).
+  - **GPO-Anwendung:** Wendet `pathExtra`, `netDrives`, `lockdown` (inkl. Blockierung von `terminate` in Apps für Nicht-Admins und Filterung erlaubter Apps) und Roaming Profiles an.
+  - **Roaming-Profil** (GPO `roamingProfile = true`): Die Desktop-Einstellungen (`/.desktop.cfg`-Inhalt) gehören dann dem Benutzer:
+    - Server: `/net/profiles/<uid>/desktop.cfg` (Freigabe `profiles`, nur der Benutzer selbst und Domain Admins). Lokale Kopie: `/.profile/<uid>.cfg` als `{ cfg = {...}, offen = bool }`.
+    - **Speichern** (Einstellungen geändert): erst lokal mit `offen = true`, dann Upload (höchstens 5 s); klappt er, `offen = false`. Ob der Upload vollständig ist, prüft der Client über die Dateigröße.
+    - **Sperren/Abmelden:** Ist die lokale Kopie `offen`, wird der Upload nachgeholt (siehe Auto-Lock).
+    - **Anmelden:** Einstellungen des Rechners, darüber das Profil. Ist die lokale Kopie `offen`, gilt sie (und wird hochgeladen), sonst die Server-Kopie; ist der Server nicht erreichbar (höchstens 5 s), die lokale Kopie. Ein anderer Benutzer bekommt die Einstellungen des Rechners, nicht die seines Vorgängers.
+    - Ohne Roaming-Profil speichert der Desktop wie bisher nur in `/.desktop.cfg`.
   - **UAC / Sudo-Dialog:** `_G.__ad_sudo(grund)` fragt Passwort oder Smartcard ab. Gültig sind der angemeldete Benutzer oder ein Domain Admin; die bestehende Sitzung bleibt unverändert.
 
 ---
