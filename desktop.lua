@@ -307,7 +307,11 @@ starteProgramm = function(titel, programm, ...)
     term.setTextColor(colors.white)
     term.clear()
     term.setCursorPos(1, 1)
-    local env = {}
+    -- Die Shell des Desktops als Eltern-Shell mitgeben: sonst haelt sich die
+    -- Fenster-Shell fuer die erste Shell des Rechners, fuehrt /startup.lua
+    -- erneut aus (z. B. einen zweiten Desktop im Terminal-Fenster) und kennt
+    -- den Suchpfad aus der GPO (pathExtra) nicht.
+    local env = { shell = shell }
     if adMod and adMod.isLoggedIn() and not adMod.isAdmin() then
       local ld = adMod.getGPO().lockdown or {}
       if ld.disableTerminate then
