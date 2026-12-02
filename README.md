@@ -20,12 +20,17 @@ schaltet das ab).
 
 | Befehl | Wirkung |
 |---|---|
-| `update liste` | alle Pakete, `[x]` = installiert |
+| `update liste` | Pakete ansehen und an-/abwählen, `[x]` = installiert |
 | `update installiere holz bergbau` | Pakete dazunehmen |
 | `update entferne holz` | Paket entfernen |
 | `update installiere alles` | alles |
 | `update test` | nur anzeigen, was sich ändern würde |
 | `update aufraeumen` | alte Kopien im Hauptverzeichnis löschen |
+
+Die Auswahl beim ersten Start und bei `update liste` ist eine Liste zum
+Ankreuzen. Blättern geht mit Pfeiltasten, Bild auf/ab, Pos1/Ende oder dem
+Mausrad. Leertaste oder Klick schaltet ein Paket um, `A` wählt alle bzw.
+keine, Enter übernimmt.
 
 Kurzform für neue Geräte: `wget …/install.lua install`, dann
 `install holz` (holt den Updater und installiert das Paket).

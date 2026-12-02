@@ -37,6 +37,10 @@ SZENARIEN = {
         (5, "szenarien/backbone/basis1.lua"),
         (6, "szenarien/backbone/client.lua"),
     ],
+    # Auswahlliste von install/update (GitHub nachgebildet, ohne Netz)
+    "installer": [
+        (0, "szenarien/installer.lua"),
+    ],
     "tls": [
         (0, "szenarien/tls/server.lua"),
         (1, "szenarien/tls/client.lua"),
