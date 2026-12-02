@@ -85,14 +85,20 @@ Endermodem einsetzen.
 ## Sicherheit: Funk kann man mithören
 
 Jeder mit einem Funkmodem in Reichweite – mit Endermodem überall – kann den
-Verkehr mitlesen und sich auch selbst beim Zugangspunkt anmelden (das
-Funknetz ist offen wie ein offenes WLAN; die Dienste schützen sich über die
-AD-Anmeldung). Das Passwort selbst wird nie übertragen (die Anmeldung
-arbeitet mit Challenge und Antwort), **Sitzungs-Token und Dateiinhalte aber
-schon**. Deshalb für die Enterprise-Dienste unbedingt
+Verkehr mitlesen und sich ohne Schlüssel auch selbst beim Zugangspunkt
+anmelden (das Funknetz ist dann offen wie ein offenes WLAN; die Dienste
+schützen sich über die AD-Anmeldung). Das Passwort selbst wird nie übertragen
+(die Anmeldung arbeitet mit Challenge und Antwort), **Sitzungs-Token und
+Dateiinhalte aber schon**. Deshalb für die Enterprise-Dienste unbedingt
 [TLS einschalten](HowTo-Enterprise) und die Datei `/etc/tls_ca.pub` auch auf
-den Pocket-Computer legen. Der Test `mobile` prüft beides: kein Passwort in
-der Luft, ohne TLS aber Token und Dateiinhalt lesbar.
+den Pocket-Computer legen – fehlt sie, warnt die Startseite „Ohne TLS: Funk
+mithoerbar“. Der Test `mobile` prüft beides: kein Passwort in der Luft, ohne
+TLS aber Token und Dateiinhalt lesbar.
+
+- Der Zugangspunkt reicht nur Frames angemeldeter Pocket-Computer weiter und
+  nimmt keine Computer-ID an, die schon am Kabel sendet – so kann sich niemand
+  per Funk als Server ausgeben und dessen Verkehr abgreifen.
+- **Schlüssel (optional):** `schluessel = "…"` in `/etc/zugangspunkt.cfg` und derselbe in `/etc/mobil.cfg` (oder je Zugangspunkt `schluessel = { ["Halle"] = "…" }`, danach `mobil` neu starten) – dann kommt nur rein, wer ihn kennt; mitlesen kann man trotzdem.
 
 ## Fehlersuche
 
@@ -101,4 +107,5 @@ der Luft, ohne TLS aber Token und Dateiinhalt lesbar.
 | kein Modem | Funk- oder Endermodem fehlt am Pocket-Computer |
 | kein Empfang | kein Zugangspunkt in Reichweite (läuft `zugangspunkt`? Funkmodem am Zugangspunkt?) |
 | keine Adresse | Zugangspunkt hörbar, aber kein DHCP-Server in seinem Haus-Netz (Kabelmodem am richtigen Kabel?) |
+| Schluessel fehlt / abgelehnt | Zugangspunkt mit Schlüssel: in `/etc/mobil.cfg` fehlt er oder ist falsch (Grund steht unten auf der Startseite) |
 | Anmelden: „Name unbekannt“ | DNS-Server kennt den DC nicht – DC nach dem DNS-Server neu starten |

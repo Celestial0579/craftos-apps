@@ -4,15 +4,26 @@
 --
 -- Arbeitet wie ein WLAN-Access-Point: ein Computer mit einem Kabelmodem ins
 -- Haus-Netz und einem Funk- oder Endermodem fuer die Pocket-Computer. Er
--- reicht die Netzwerk-Frames (Kanal 6500) unveraendert zwischen beiden
--- Seiten durch und braucht selbst keine IP-Adresse. Die Pocket-Computer
--- holen sich ihre Adresse beim DHCP-Server des Haus-Netzes (Programm
--- "mobil", Bibliothek mobilnetz.lua).
+-- reicht die Netzwerk-Frames (Kanal 6500) zwischen beiden Seiten durch und
+-- braucht selbst keine IP-Adresse. Die Pocket-Computer holen sich ihre
+-- Adresse beim DHCP-Server des Haus-Netzes (Programm "mobil", Bibliothek
+-- mobilnetz.lua).
 --
 -- Alle 2 Sekunden sendet er eine Bake mit seinem Namen. Daran erkennt ein
 -- Pocket-Computer, welche Zugangspunkte er hoert, und meldet sich bei einem
--- an. Weitergereicht werden nur Frames angemeldeter Pocket-Computer, deshalb
--- stoeren sich mehrere Zugangspunkte im selben Haus-Netz nicht.
+-- an (danach alle 10 Sekunden erneut als Lebenszeichen). Weitergereicht
+-- werden nur Frames angemeldeter Pocket-Computer, deshalb stoeren sich
+-- mehrere Zugangspunkte im selben Haus-Netz nicht.
+--
+-- Schutz (Port-Sicherheit):
+--   - Ein Pocket-Computer wird nur durch seine Anmeldung bekannt, Frames
+--     nicht angemeldeter Computer verwirft der Zugangspunkt.
+--   - Computer-IDs, die am Kabel senden, nimmt er nie per Funk an. Sonst
+--     koennte sich jemand als Server ausgeben und dessen Frames mitlesen.
+--     Taucht eine angemeldete ID spaeter am Kabel auf, fliegt sie raus.
+--   - Optional ein Schluessel: dann meldet sich nur an, wer ihn kennt. Der
+--     Schluessel geht nie ueber Funk (Beweis per HMAC mit einer Zufallszahl
+--     aus der Bake). Mithoeren kann man trotzdem - dafuer TLS.
 --
 -- Reichweite (CC: Tweaked): Funkmodem 64 Bloecke, in grosser Hoehe mehr.
 -- Endermodem: ueberall, auch in anderen Dimensionen. Weil Sender und
@@ -24,11 +35,18 @@
 --   name  = "Basis 1 Halle"   Anzeigename auf dem Pocket-Computer
 --   kabel = "bottom"          Seite des Kabelmodems  (fehlt: automatisch)
 --   funk  = "top"             Seite des Funk-/Endermodems (fehlt: automatisch)
+--   schluessel = "..."        optional; derselbe Schluessel in /etc/mobil.cfg
+--                             auf den Pocket-Computern (fehlt: offen)
 -- Autostart: in startup.lua  shell.run("zugangspunkt")
+
+if not package.path:find("/Apps/?.lua", 1, true) then
+  package.path = package.path .. ";/Apps/?.lua;/Apps/?/init.lua"
+end
 
 local KANAL = 6500       -- wie ipstack.lua
 local BAKE = 2           -- Sekunden zwischen zwei Baken
-local HALTEZEIT = 30     -- Sekunden ohne Lebenszeichen: Pocket gilt als abgemeldet
+local HALTEZEIT = 30     -- Sekunden ohne Anmeldung: Pocket gilt als abgemeldet
+local ZUFALL_NEU = 30    -- Sekunden bis zur naechsten Zufallszahl (mit Schluessel)
 local CFG = "/etc/zugangspunkt.cfg"
 local ID = os.getComputerID()
 
@@ -54,6 +72,21 @@ if args[1] then cfg.name = table.concat(args, " ") end
 cfg.name = cfg.name or ("Zugangspunkt " .. ID)
 if not fs.exists(CFG) or args[1] then speichereCfg(cfg) end
 
+-- Schluessel: ohne Krypto-Bibliothek lehnt der Zugangspunkt alle ab
+local schluessel = type(cfg.schluessel) == "string" and cfg.schluessel ~= "" and cfg.schluessel or nil
+local krypto
+if schluessel then
+  local ok, k = pcall(require, "ent_krypto")
+  if ok then krypto = k
+  else printError("Schluessel gesetzt, aber ent_krypto fehlt (Paket ent-krypto) - niemand kommt rein.") end
+end
+
+-- Computer-ID aus einer Funknachricht: nur endliche Zahlen (NaN als
+-- Tabellenschluessel wuerde den Zugangspunkt abstuerzen lassen)
+local function istId(x)
+  return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
+end
+
 -- Kabel = Modem ohne Funk, Funk = Funk- oder Endermodem (isWireless)
 local function findeModems()
   local kabel, funk = cfg.kabel, cfg.funk
@@ -70,8 +103,10 @@ local function findeModems()
 end
 
 local kabel, funk
-local zugeordnet = {}    -- Computer-ID des Pocket -> Zeit des letzten Lebenszeichens
-local stat = { hoch = 0, runter = 0 }
+local zugeordnet = {}    -- Computer-ID des Pocket -> Zeit der letzten Anmeldung
+local amKabel = {}       -- Computer-IDs, die am Kabel gesendet haben
+local stat = { hoch = 0, runter = 0, abgelehnt = 0, verworfen = 0 }
+local zufall, zufallVorher, zufallBis = nil, nil, 0
 
 local function oeffnen()
   kabel, funk = findeModems()
@@ -84,38 +119,90 @@ local function senden(seite, msg)
   if seite then pcall(peripheral.call, seite, "transmit", KANAL, KANAL, msg) end
 end
 
+local function antworten(typ, mac, grund)
+  senden(funk, { ccfunk = 1, typ = typ, ap = ID, mac = mac, grund = grund })
+end
+
 local function anzahl()
   local n = 0
   for _ in pairs(zugeordnet) do n = n + 1 end
   return n
 end
 
+-- Zufallszahl fuer die Bake; die vorige bleibt noch eine Runde gueltig
+local function neueZufallszahl()
+  if not krypto then return end
+  zufallVorher = zufall
+  zufall = krypto.randomHex(8)
+  zufallBis = os.clock() + ZUFALL_NEU
+end
+
+-- Beweis des Pocket-Computers: HMAC(schluessel, "typ:zufall:mac:ap")
+local function beweisOk(msg)
+  if not krypto or type(msg.beweis) ~= "string" or type(msg.n) ~= "string" then return false end
+  if msg.n ~= zufall and msg.n ~= zufallVorher then return false end
+  local soll = krypto.hmacSha256(schluessel, msg.typ .. ":" .. msg.n .. ":" .. msg.mac .. ":" .. ID)
+  return krypto.constEq(soll, msg.beweis)
+end
+
+-- Verwaltung aus der Funkzelle: anmelden (auch als Lebenszeichen), abmelden
+local function verwaltung(msg)
+  local mac = msg.mac
+  if not istId(mac) then return end
+  if msg.typ == "anmelden" and msg.ap == ID then
+    local grund
+    if schluessel and not beweisOk(msg) then grund = "schluessel"
+    elseif amKabel[mac] then grund = "kabel" end
+    if grund then
+      zugeordnet[mac] = nil
+      stat.abgelehnt = stat.abgelehnt + 1
+      antworten("abgelehnt", mac, grund)
+    else
+      zugeordnet[mac] = os.clock()
+      antworten("angenommen", mac)
+    end
+  elseif msg.typ == "anmelden" and not schluessel then
+    zugeordnet[mac] = nil              -- jetzt bei einem anderen Zugangspunkt
+  elseif msg.typ == "abmelden" and msg.ap == ID and (not schluessel or beweisOk(msg)) then
+    zugeordnet[mac] = nil
+  end
+end
+
 -- Frame aus der Funkzelle: nur von hier angemeldeten Pocket-Computern
 local function vonFunk(msg)
   if type(msg) ~= "table" then return end
-  if msg.ccfunk then
-    local mac = msg.mac
-    if type(mac) ~= "number" then return end
-    if msg.typ == "anmelden" or msg.typ == "da" then
-      -- bei einem anderen Zugangspunkt angemeldet: hier austragen
-      zugeordnet[mac] = (msg.ap == ID) and os.clock() or nil
-    elseif msg.typ == "abmelden" and msg.ap == ID then
-      zugeordnet[mac] = nil
-    end
+  if msg.ccfunk then return verwaltung(msg) end
+  if not msg.cceth or msg.ap ~= ID then return end
+  if not istId(msg.von) or not zugeordnet[msg.von] then
+    stat.verworfen = stat.verworfen + 1
     return
   end
-  if not msg.cceth or msg.ap ~= ID then return end
-  if type(msg.von) == "number" then zugeordnet[msg.von] = os.clock() end
   msg.ap = nil           -- Kennzeichnung nur in der Funkzelle (keine Schleifen)
+  msg.ueber = ID         -- fuer andere Zugangspunkte am selben Kabel: Funk, nicht Kabel
   stat.hoch = stat.hoch + 1
   senden(kabel, msg)
 end
 
--- Frame aus dem Haus-Netz: Rundrufe und Frames an angemeldete Pocket-Computer
+-- Frame aus dem Haus-Netz: Absender merken, dann Rundrufe und Frames an
+-- angemeldete Pocket-Computer in die Funkzelle
 local function vonKabel(msg)
   if type(msg) ~= "table" or not msg.cceth or msg.ccfunk then return end
-  if msg.an == "*" or zugeordnet[msg.an] then
-    msg.ap = nil
+  local von = msg.von
+  if istId(von) then
+    if msg.ueber == nil then
+      amKabel[von] = true
+      if zugeordnet[von] then          -- gibt sich als Geraet am Kabel aus
+        zugeordnet[von] = nil
+        stat.abgelehnt = stat.abgelehnt + 1
+        antworten("abgelehnt", von, "kabel")
+      end
+    elseif msg.ueber ~= ID then
+      zugeordnet[von] = nil            -- jetzt ueber einen anderen Zugangspunkt
+    end
+  end
+  local an = msg.an
+  if (an == "*" and next(zugeordnet) ~= nil) or (an ~= "*" and an ~= nil and zugeordnet[an]) then
+    msg.ap, msg.ueber = nil, nil
     stat.runter = stat.runter + 1
     senden(funk, msg)
   end
@@ -138,14 +225,16 @@ local function anzeigen()
   term.clear()
   zeile(1, "Zugangspunkt: " .. cfg.name)
   zeile(2, "Kabel: " .. tostring(kabel or "FEHLT") .. "   Funk: " .. tostring(funk or "FEHLT"))
-  zeile(3, "Angemeldet: " .. anzahl() .. " Pocket-Computer")
-  local y = 4
+  zeile(3, "Schluessel: " .. (schluessel and "an" or "aus (offen)"))
+  zeile(4, "Angemeldet: " .. anzahl() .. " Pocket-Computer")
+  local y = 5
   for mac in pairs(zugeordnet) do
-    if y > 10 then break end
+    if y > 11 then break end
     zeile(y, "  Computer " .. tostring(mac)); y = y + 1
   end
   zeile(y, "Frames hoch: " .. stat.hoch .. "  runter: " .. stat.runter)
-  zeile(y + 1, "Strg+T beendet")
+  zeile(y + 1, "Abgelehnt: " .. stat.abgelehnt .. "  verworfen: " .. stat.verworfen)
+  zeile(y + 2, "Strg+T beendet")
 end
 
 oeffnen()
@@ -160,7 +249,9 @@ while true do
   if e == "modem_message" and b == KANAL then
     if a == funk then vonFunk(d) elseif a == kabel then vonKabel(d) end
   elseif e == "timer" and a == takt then
-    senden(funk, { ccfunk = 1, typ = "bake", ap = ID, name = cfg.name })
+    if schluessel and os.clock() >= zufallBis then neueZufallszahl() end
+    senden(funk, { ccfunk = 1, typ = "bake", ap = ID, name = cfg.name,
+                   schutz = schluessel and true or nil, n = schluessel and zufall or nil })
     aufraeumen()
     anzeigen()
     takt = os.startTimer(BAKE)

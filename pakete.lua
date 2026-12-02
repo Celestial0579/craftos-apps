@@ -76,7 +76,7 @@ return {
   },
   zugangspunkt = {
     text = "Funk-Zugangspunkt fuer Pocket-Computer",
-    dateien = { "zugangspunkt.lua" },
+    dateien = { "zugangspunkt.lua" }, braucht = { "ent-krypto" },   -- fuer den optionalen Schluessel
   },
 
   -- Internet

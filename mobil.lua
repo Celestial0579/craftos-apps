@@ -17,7 +17,8 @@
 -- Der IP-Stack laeuft als gemeinsamer Dienst: Programme, die von hier aus
 -- gestartet werden (browser, mail, ai_chat), benutzen dieselbe Verbindung.
 -- Ohne Funk-Verschluesselung kann jeder in Reichweite mithoeren - fuer die
--- Enterprise-Dienste TLS einschalten (/etc/tls_ca.pub, siehe Wiki).
+-- Enterprise-Dienste TLS einschalten (/etc/tls_ca.pub, siehe Wiki). Fehlt
+-- die Datei, warnt die Startseite.
 
 if not package.path:find("/Apps/?.lua", 1, true) then
   package.path = package.path .. ";/Apps/?.lua;/Apps/?/init.lua"
@@ -40,6 +41,12 @@ end
 local ad = optional("ad_client")
 local smb = optional("smb_client")
 local ai = optional("ai_client")
+local proto = optional("ent_proto")
+
+-- TLS haengt an einer Stelle: ent_proto.tlsAktiv() (/etc/tls_ca.pub). Die
+-- Startseite warnt nur; ob TLS auf Pocket-Computern Pflicht wird, ist noch
+-- nicht entschieden.
+local function ohneTls() return not (proto and proto.tlsAktiv()) end
 
 local F = ui.F
 
@@ -50,6 +57,8 @@ local PHASE = {
   verbinde = "verbinde ...",
   kein_netz = "kein Empfang",
   keine_adresse = "keine Adresse",
+  schluessel = "Schluessel fehlt",
+  abgelehnt = "abgelehnt",
 }
 
 local function angemeldet() return ad ~= nil and ad.isLoggedIn() end
@@ -150,7 +159,8 @@ local function zugangspunkte()
     local markierung = z.aktuell and "* " or "  "
     local weite = z.abstand and (" " .. math.floor(z.abstand) .. "m") or ""
     local bevorzugt = (cfg.bevorzugt == z.name) and " (bevorzugt)" or ""
-    eintraege[#eintraege + 1] = markierung .. z.name .. weite .. bevorzugt
+    local schutz = (z.gesperrt and " (abgelehnt)") or (z.schutz and " (Schluessel)") or ""
+    eintraege[#eintraege + 1] = markierung .. z.name .. weite .. schutz .. bevorzugt
   end
   A.liste = eintraege
   local wahl = ui.auswahl("Zugangspunkte", eintraege, "Enter=bevorzugen A=automatisch",
@@ -163,7 +173,7 @@ local function zugangspunkte()
     return
   end
   mobilnetz.speichereCfg(cfg)
-  os.queueEvent("mobil_bevorzugt")
+  os.queueEvent("mobil_cfg")
 end
 
 local function modemTauschen()
@@ -196,6 +206,8 @@ local function zeichne()
   ui.schreibe(2, 4, "Adresse: " .. tostring(Z.phase == "verbunden" and Z.ip or "-"), F.text, F.hinter)
   local s = angemeldet() and ad.getSession()
   ui.schreibe(2, 5, "Konto:   " .. (s and s.user.uid or "nicht angemeldet"), F.text, F.hinter)
+  A.tlsWarnung = ohneTls()
+  if A.tlsWarnung then ui.schreibe(2, 6, "Ohne TLS: Funk mithoerbar", F.fehler, F.hinter) end
   zeilenMenue = {}
   local y = 7
   for _, m in ipairs(MENUE) do

@@ -59,10 +59,12 @@ SZENARIEN = {
         (3, "szenarien/desktop_client.lua"),
     ],
     # Pocket-Computer mit Funkmodem: Zentrale (Server, Netz 0) und Aussenposten
-    # (Netz 2) hinter einem Router, je ein Funk-Zugangspunkt; Computer 0
-    # bildet die Funkreichweite nach (Netze 31-33). Computer 0 startet erst
-    # nach allen anderen - der DNS-Server muss frueher laufen, sonst fehlen
-    # die A-Records von DC und SMB (sie tragen sich nur beim Start ein).
+    # (Netz 2) hinter einem Router, je ein Funk-Zugangspunkt, dazu "Halle" mit
+    # Schluessel am Kabel der Zentrale; Computer 0 bildet die Funkreichweite
+    # nach (Netze 31-34) und hoert am Kabel der Zentrale mit. Computer 0
+    # startet erst nach allen anderen - der DNS-Server muss frueher laufen,
+    # sonst fehlen die A-Records von DC und SMB (sie tragen sich nur beim
+    # Start ein).
     "mobile": [
         (0, "szenarien/mobile/luft.lua"),
         (1, "szenarien/server/dns.lua"),
@@ -74,7 +76,8 @@ SZENARIEN = {
         (7, "szenarien/mobile/dhcp_b.lua"),
         (8, "szenarien/mobile/ap_a.lua"),
         (9, "szenarien/mobile/ap_b.lua"),
-        (10, "szenarien/mobile/pocket.lua"),
+        (10, "szenarien/mobile/ap_c.lua"),
+        (11, "szenarien/mobile/pocket.lua"),
     ],
 }
 

@@ -1,10 +1,14 @@
 -- Pocket-Computer mit Funkmodem: echtes mobil.lua mit simulierter Bedienung.
 -- Die "Luft" (Computer 0) bestimmt, welche Zugangspunkte er hoert:
---   x = 0    nur Zentrale        x = 55   beide (Ueberlappung)
---   x = 150  nur Aussenposten    x = 400  keiner
+--   x = -80  nur Halle (Schluessel)    x = 0    nur Zentrale
+--   x = 55   Zentrale + Aussenposten   x = 150  nur Aussenposten
+--   x = 400  keiner
 -- Danach Endermodem (ueberall Empfang). Server: DNS, DC, SMB, AI in der
--- Zentrale (10.0.0.0/24), der Aussenposten (10.1.0.0/24) haengt am Router.
+-- Zentrale (10.0.0.0/24; die Zugangspunkte Zentrale und Halle haengen am
+-- selben Kabel), der Aussenposten (10.1.0.0/24) haengt am Router.
 local T = require("t")
+local DC = 2                       -- Computer-ID = MAC des DC (tests/run.py)
+local MAC = os.getComputerID()
 periphemu.create("back", "modem", 33)
 peripheral.call("back", "open", 6599)
 T.datei("/etc/ad.cfg", { domain = "ad.local", dcHost = "dc.ad.local", dcPort = 389 })
@@ -25,9 +29,22 @@ _G.pocket = {
   unequipBack = function() return false, "nicht nachgebildet" end,
 }
 
+-- Zu- und Absagen der Zugangspunkte an fremde MACs (Rohtests) sammeln;
+-- jede Warteschleife schaut mit, damit keine verloren geht
+local postfach = {}
+local function beobachte(e, b, d)
+  if e == "modem_message" and b == 6500 and type(d) == "table" and d.ccfunk and d.mac ~= MAC
+    and (d.typ == "angenommen" or d.typ == "abgelehnt") then
+    postfach[#postfach + 1] = d
+  end
+end
+
 local function warte(s)
   local t = os.startTimer(s)
-  repeat local e, a = os.pullEventRaw() until e == "timer" and a == t
+  repeat
+    local e, a, b, _, d = os.pullEventRaw()
+    beobachte(e, b, d)
+  until e == "timer" and a == t
 end
 
 local function warteBis(fn, s)
@@ -45,7 +62,7 @@ local function tippe(text)
   taste(keys.enter)
 end
 
--- Steuerkanal zur Luft: Position, Endermodem, Mitschnitt pruefen
+-- Steuerkanal zur Luft: Position, Endermodem, Kabel, Mitschnitt pruefen
 local luftNr = 0
 local function luft(msg)
   luftNr = luftNr + 1
@@ -54,6 +71,7 @@ local function luft(msg)
   local t = os.startTimer(3)
   while true do
     local e, a, b, _, d = os.pullEventRaw()
+    beobachte(e, b, d)
     if e == "modem_message" and b == 6599 and type(d) == "table" and d.id == msg.id then return d end
     if e == "timer" and a == t then return nil end
   end
@@ -63,6 +81,34 @@ local function gesehen(text)
   local r = luft({ frage = "gesehen", text = text })
   return r and r.gesehen
 end
+local function marke()
+  local r = luft({})
+  return r and r.nr or 0
+end
+local function zaehle(filter)                 -- -1: Luft antwortet nicht
+  filter.frage = "zaehle"
+  local r = luft(filter)
+  return r and r.anzahl or -1
+end
+local function amKabel(frame) return luft({ kabel = frame }) ~= nil end
+
+-- Wie ein fremder Computer in der Funkzelle senden, Antwort des Zugangspunkts
+local function funkRoh(msg)
+  postfach = {}
+  peripheral.call("back", "transmit", 6500, 6500, msg)
+end
+local function antwortVon(ap, mac, s)
+  for _ = 1, (s or 3) * 4 + 1 do
+    for i, d in ipairs(postfach) do
+      if d.ap == ap and d.mac == mac then
+        table.remove(postfach, i)
+        return d
+      end
+    end
+    warte(0.25)
+  end
+end
+local function zeige(r) return r and (tostring(r.typ) .. "/" .. tostring(r.grund)) or "keine Antwort" end
 
 local function netz() return _G.__mobilnetz and _G.__mobilnetz.zustand or {} end
 local function oberflaeche() return _G.__mobil or {} end
@@ -120,6 +166,14 @@ local function kiFragen()
   return fehler
 end
 
+-- /etc/mobil.cfg aendern wie ein Spieler mit "edit" und mobil Bescheid geben
+local function mobilCfg(feld, wert)
+  local cfg = _G.__mobilnetz.ladeCfg()
+  cfg[feld] = wert
+  _G.__mobilnetz.speichereCfg(cfg)
+  os.queueEvent("mobil_cfg")
+end
+
 local beendet = false
 
 parallel.waitForAny(function()
@@ -129,6 +183,8 @@ parallel.waitForAny(function()
 end, function()
   T.lauf(function()
     T.check("mobil startet", warteBis(function() return _G.__mobilnetz ~= nil and _G.__mobil ~= nil end, 10))
+    T.check("Startseite warnt ohne /etc/tls_ca.pub (kein TLS)",
+      warteBis(function() return oberflaeche().tlsWarnung == true end, 5))
 
     -- ===== Auswahl des Zugangspunkts (ohne Netz) =====
     local w = _G.__mobilnetz.waehle
@@ -184,13 +240,97 @@ end, function()
     T.check("Funk ohne TLS: Dateiinhalt mitlesbar (Gegenprobe)", gesehen(b64) == true)
     T.check("Funk ohne TLS: Token mitlesbar (TLS empfohlen)", token ~= nil and gesehen(token) == true)
 
+    -- ===== Port-Sicherheit am Zugangspunkt (wie ein Fremder in der Funkzelle) =====
+    local apA = netz().ap
+    funkRoh({ ccfunk = 1, typ = "anmelden", ap = apA, mac = DC })
+    local r = antwortVon(apA, DC)
+    T.check("Port-Sicherheit: Anmeldung mit der MAC des DC abgelehnt",
+      r ~= nil and r.typ == "abgelehnt" and r.grund == "kabel", zeige(r))
+    local m = marke()
+    amKabel({ cceth = 1, von = 98, an = DC, typ = "pruef" })
+    amKabel({ cceth = 1, von = 98, an = MAC, typ = "pruef" })
+    warte(1)
+    T.check("Port-Sicherheit: Frames an den DC nicht in der Luft",
+      zaehle({ wo = "luft", quelle = "ap_a", an = DC, seit = m }) == 0)
+    T.check("Port-Sicherheit: Gegenprobe Frame an den Pocket in der Luft",
+      zaehle({ wo = "luft", quelle = "ap_a", an = MAC, typ = "pruef", seit = m }) >= 1)
+
+    m = marke()
+    funkRoh({ cceth = 1, von = 77, an = "*", typ = "pruef", ap = apA })
+    funkRoh({ cceth = 1, von = MAC, an = "*", typ = "pruef", ap = apA })
+    warte(1)
+    T.check("Port-Sicherheit: Frame ohne Anmeldung nicht am Kabel",
+      zaehle({ wo = "kabel", von = 77, seit = m }) == 0)
+    T.check("Port-Sicherheit: Gegenprobe Frame des Pocket am Kabel",
+      zaehle({ wo = "kabel", von = MAC, typ = "pruef", seit = m }) >= 1)
+    amKabel({ cceth = 1, von = 98, an = 77, typ = "pruef" })
+    warte(1)
+    T.check("Port-Sicherheit: MAC nur durch Anmeldung bekannt",
+      zaehle({ wo = "luft", quelle = "ap_a", an = 77, seit = m }) == 0)
+
+    funkRoh({ ccfunk = 1, typ = "anmelden", ap = apA, mac = 88 })
+    r = antwortVon(apA, 88)
+    T.check("Offener Zugangspunkt nimmt eine neue MAC an", r ~= nil and r.typ == "angenommen", zeige(r))
+    m = marke()
+    amKabel({ cceth = 1, von = 88, an = 98, typ = "pruef" })
+    r = antwortVon(apA, 88)
+    T.check("Port-Sicherheit: MAC sendet am Kabel -> Anmeldung entfernt",
+      r ~= nil and r.typ == "abgelehnt" and r.grund == "kabel", zeige(r))
+    amKabel({ cceth = 1, von = 98, an = 88, typ = "pruef" })
+    warte(1)
+    T.check("Port-Sicherheit: danach keine Frames an sie in der Luft",
+      zaehle({ wo = "luft", quelle = "ap_a", an = 88, seit = m }) == 0)
+
+    -- ===== Halle: Zugangspunkt mit Schluessel, Kabel der Zentrale =====
+    gehe(-80)
+    T.check("Halle: ohne Schluessel keine Anmeldung", warteBis(function()
+      return netz().phase == "schluessel" end, 20), tostring(netz().phase) .. " " .. tostring(netz().meldung))
+    local apC, halle
+    for _, e in ipairs(_G.__mobilnetz.liste()) do if e.name == "Halle" then apC, halle = e.id, e end end
+    T.check("Halle: als geschuetzt erkannt", halle ~= nil and halle.schutz == true, hoerbar())
+    funkRoh({ ccfunk = 1, typ = "anmelden", ap = apC, mac = 66 })
+    r = antwortVon(apC, 66)
+    T.check("Halle: Anmeldung ohne Beweis abgelehnt",
+      r ~= nil and r.typ == "abgelehnt" and r.grund == "schluessel", zeige(r))
+    local n = netz().aps[apC] and netz().aps[apC].n
+    local krypto = require("ent_krypto")
+    local function beweis(s) return krypto.hmacSha256(s, "anmelden:" .. tostring(n) .. ":66:" .. tostring(apC)) end
+    funkRoh({ ccfunk = 1, typ = "anmelden", ap = apC, mac = 66, n = n, beweis = beweis("falsch") })
+    r = antwortVon(apC, 66)
+    T.check("Halle: falscher Schluessel abgelehnt",
+      r ~= nil and r.typ == "abgelehnt" and r.grund == "schluessel", zeige(r))
+    funkRoh({ ccfunk = 1, typ = "anmelden", ap = apC, mac = 66, n = n, beweis = beweis("hallenschluessel") })
+    r = antwortVon(apC, 66)
+    T.check("Halle: Gegenprobe richtiger Schluessel angenommen", r ~= nil and r.typ == "angenommen", zeige(r))
+
+    mobilCfg("schluessel", "falsch")
+    T.check("Halle: Pocket mit falschem Schluessel abgelehnt", warteBis(function()
+      return netz().phase == "abgelehnt" end, 15), netz().phase)
+    T.check("Halle: Grund wird angezeigt", tostring(netz().meldung):find("Schluessel", 1, true) ~= nil,
+      netz().meldung)
+    mobilCfg("schluessel", { Halle = "hallenschluessel" })
+    T.check("Halle: mit Schluessel verbunden", warteBis(verbundenMit("Halle"), 30), netz().meldung)
+    z = netz()
+    T.check("Halle: Adresse im Netz der Zentrale", tostring(z.ip):match("^10%.0%.0%.1[0-4]%d$") ~= nil, z.ip)
+    T.check("Halle: Anmeldung bleibt erhalten", sitzung() ~= nil and sitzung().token == token)
+    inhalt, ferr = dateiLesen()
+    T.check("Halle: Netzlaufwerk lesen", inhalt == "Hallo aus dem Netzlaufwerk", inhalt or ferr)
+    T.check("Funk: Schluessel nie im Klartext", gesehen("hallenschluessel") == false)
+
+    -- Zurueck: die Zentrale hat den Pocket ueber Halle am Kabel gesehen, aber
+    -- als Funk-Station (nicht als Geraet am Kabel) - Anmeldung klappt
+    gehe(0)
+    T.check("Zurueck bei der Zentrale (nicht als Kabel-MAC gesperrt)",
+      warteBis(verbundenMit("Zentrale"), 30), netz().meldung)
+
     -- ===== Ueberlappung: beide hoerbar, kein unnoetiger Wechsel =====
+    local w0 = netz().wechsel
     gehe(55)
     T.check("Ueberlappung: beide hoerbar", warteBis(function() return hoerbar():find("Aussenposten") ~= nil end, 8),
       hoerbar())
     warte(9)
     z = netz()
-    T.check("Ueberlappung: bleibt bei Zentrale", z.phase == "verbunden" and z.apName == "Zentrale" and z.wechsel == 0,
+    T.check("Ueberlappung: bleibt bei Zentrale", z.phase == "verbunden" and z.apName == "Zentrale" and z.wechsel == w0,
       tostring(z.apName) .. "/" .. tostring(z.wechsel))
 
     -- ===== Roaming zum Aussenposten =====
@@ -198,7 +338,7 @@ end, function()
     T.check("Roaming: verbunden mit Aussenposten", warteBis(verbundenMit("Aussenposten"), 30), netz().meldung)
     z = netz()
     T.check("Roaming: neue Adresse am Aussenposten", tostring(z.ip):match("^10%.1%.0%.1[0-4]%d$") ~= nil, z.ip)
-    T.check("Roaming: ein Wechsel", z.wechsel == 1, z.wechsel)
+    T.check("Roaming: ein Wechsel", z.wechsel == w0 + 1, z.wechsel)
     T.check("Roaming: Anmeldung bleibt erhalten", sitzung() ~= nil and sitzung().token == token)
     T.check("Roaming: Server ueber den Router erreichbar", ip.ping("10.0.0.10", 3) == "echo_antwort")
     inhalt, ferr = dateiLesen()
@@ -218,8 +358,8 @@ end, function()
     taste(keys.enter)
     T.check("Endermodem: wieder verbunden", warteBis(function() return netz().phase == "verbunden" end, 30),
       netz().meldung)
-    T.check("Endermodem: beide Zugangspunkte hoerbar", warteBis(function()
-      return hoerbar() == "Zentrale,Aussenposten" end, 6), hoerbar())
+    T.check("Endermodem: alle Zugangspunkte hoerbar", warteBis(function()
+      return hoerbar() == "Zentrale,Aussenposten,Halle" end, 6), hoerbar())
     T.check("Endermodem: Server erreichbar", ip.ping("10.0.0.10", 3) == "echo_antwort")
     T.check("Endermodem: Anmeldung bleibt erhalten", sitzung() ~= nil and sitzung().token == token)
 
@@ -242,6 +382,11 @@ end, function()
     zeichen("a")
     warteBis(amStart, 5)
     T.check("Automatisch: Vorgabe geloescht", _G.__mobilnetz.ladeCfg().bevorzugt == nil)
+
+    -- ===== TLS-Warnung haengt an /etc/tls_ca.pub =====
+    T.datei("/etc/tls_ca.pub", "nur fuer den Test")
+    T.check("Mit /etc/tls_ca.pub keine TLS-Warnung", warteBis(function() return A.tlsWarnung == false end, 5))
+    fs.delete("/etc/tls_ca.pub")
 
     -- ===== Beenden =====
     T.check("Passwort auch am Ende nie in der Luft", gesehen("alicepw") == false)
