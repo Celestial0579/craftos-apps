@@ -442,6 +442,11 @@ end
 function T.verbindeAuto(ip, ziel, port, tlsPort, sekunden, opt)
   opt = opt or {}
   local modus = opt.modus or "auto"
+  -- Pocket-Computer und Funknetz: nie Klartext (ent_proto.tlsPflicht)
+  do
+    local okp, ep = pcall(require, "ent_proto")
+    if okp and type(ep) == "table" and ep.tlsPflicht and ep.tlsPflicht(ip) then modus = "tls" end
+  end
   local name = opt.host or ziel
   name = type(name) == "string" and name:lower() or nil
   local function klar(info)

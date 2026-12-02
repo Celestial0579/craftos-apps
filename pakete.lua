@@ -6,7 +6,7 @@
 --   dateien  = Dateien des Pakets (landen in /Apps)
 --   braucht  = Pakete, die automatisch mitkommen
 --   intern   = true: Bibliothek, wird nicht in der Auswahl angezeigt
---   geraet   = "turtle" / "computer" / "erweitert": Vorschlag beim ersten Start
+--   geraet   = "turtle" / "computer" / "erweitert" / "pocket": Vorschlag beim ersten Start
 
 return {
   basis = {
@@ -56,6 +56,32 @@ return {
   desktop = {
     text = "Desktop (Fenster, Maus - erweiterter Computer)", geraet = "erweitert",
     dateien = { "desktop.lua" },
+  },
+
+  -- Modpack-Peripherie (siehe Wiki: Modpack-Peripherie)
+  energie = {
+    text = "Energie-Monitor (Speicher, Energy Detector, Energy Meter)", geraet = "computer",
+    dateien = { "energie.lua" }, braucht = { "netz-basis" },
+  },
+  lager = {
+    text = "Lager-Terminal (ME/RS Bridge: suchen, auslagern, herstellen)", geraet = "computer",
+    dateien = { "lager.lua" }, braucht = { "netz-basis" },
+  },
+
+  -- Pocket-Computer
+  mobil = {
+    text = "Mobil (Funknetz, Anmeldung, Dateien, KI)", geraet = "pocket",
+    dateien = { "mobil.lua", "mobilnetz.lua" },
+    braucht = { "netz-basis", "ad-basis", "smb-client", "ai-client", "funk-tls" },
+  },
+  zugangspunkt = {
+    text = "Funk-Zugangspunkt fuer Pocket-Computer",
+    dateien = { "zugangspunkt.lua" },
+    braucht = { "ent-krypto", "funk-tls" },   -- ent-krypto fuer den optionalen Schluessel
+  },
+  ["funk-tls"] = {
+    text = "Ueber Funk nur TLS (Filter fuer Pocket und Zugangspunkt)", intern = true,
+    dateien = { "tlsfilter.lua" },
   },
 
   -- Internet

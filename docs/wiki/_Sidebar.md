@@ -9,6 +9,10 @@
 3. [Standort anbinden](HowTo-Standort-anbinden)
 4. [Dienste](HowTo-Dienste)
 5. [Enterprise](HowTo-Enterprise)
+6. [Mobil (Pocket)](HowTo-Mobil)
+
+**Modpack**
+- [Peripherie und Apps](Modpack-Peripherie)
 
 **Hilfe**
 - [Fehlersuche](Fehlersuche)
