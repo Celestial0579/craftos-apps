@@ -91,6 +91,10 @@ return {
     text = "Mailserver",
     dateien = { "mailserver.lua" }, braucht = { "netz-basis", "tls" },
   },
+  gitspiegel = {
+    text = "Git-Spiegel (Repo-Stand fuer Computer ohne HTTP)",
+    dateien = { "gitspiegel.lua" }, braucht = { "netz-basis", "tls" },
+  },
 
   -- Enterprise-Infrastruktur (Bibliotheken, Clients, Server)
   ["ent-krypto"] = {
