@@ -94,6 +94,7 @@ local zeichenTimer = nil
 local naechsteNr = 0
 local netz = nil           -- gemeinsamer IP-Stack (falls vorhanden)
 local netzFehler = nil
+local uhrTimer = nil       -- Sekundentakt der Hauptschleife (Uhr, Ablauf-Pruefung)
 
 -- ================= Programme =================
 local starteProgramm, starteFunktion   -- weiter unten
@@ -948,6 +949,10 @@ adSperren = function()
   anmeldungErzwingen("Desktop gesperrt", "Bitte neu anmelden")
   wendeGpoAn()
   neuZeichnen = true
+  -- Der Sperrdialog hat alle Ereignisse abgeholt, auch den Sekundentakt.
+  -- Ohne neuen Timer bliebe die Uhr stehen und ein abgelaufenes Token
+  -- wuerde den Desktop nie wieder sperren.
+  if uhrTimer then uhrTimer = os.startTimer(1) end
 end
 
 _G.__ad_sudo = function(grund)
@@ -1153,7 +1158,6 @@ local function menueTaste(k)
 end
 
 -- ================= Hauptschleife =================
-local uhrTimer
 local alt = { gedrueckt = false, allein = false }
 
 local function hauptschleife()
