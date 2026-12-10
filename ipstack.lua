@@ -510,12 +510,16 @@ local function socket(c)
     local d = c.eingang; c.eingang = ""
     return d
   end
-  function s:schliessen()
+  -- ohneWarten = true: nicht auf die Bestaetigung der Gegenseite warten
+  -- (z. B. wenn sie nicht mehr antwortet)
+  function s:schliessen(ohneWarten)
     if c.zustand == "VERBUNDEN" and not c.finGesendet then
       c.finGesendet = true
       c.puffer[#c.puffer + 1] = { fin = true }
       pumpe(c)
-      warte(function() return c.finBestaetigt or c.zustand == "ABGEBROCHEN" end, 5)
+      if not ohneWarten then
+        warte(function() return c.finBestaetigt or c.zustand == "ABGEBROCHEN" end, 5)
+      end
       if not c.gegenseiteZu then entfernen(c, 10) end
     elseif c.zustand ~= "VERBUNDEN" then
       entfernen(c)

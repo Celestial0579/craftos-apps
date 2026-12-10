@@ -6,7 +6,7 @@
 --   dateien  = Dateien des Pakets (landen in /Apps)
 --   braucht  = Pakete, die automatisch mitkommen
 --   intern   = true: Bibliothek, wird nicht in der Auswahl angezeigt
---   geraet   = "turtle" / "computer" / "erweitert": Vorschlag beim ersten Start
+--   geraet   = "turtle" / "computer" / "erweitert" / "pocket": Vorschlag beim ersten Start
 
 return {
   basis = {
@@ -47,6 +47,10 @@ return {
     text = "Bodyguard (Melee Turtle)", geraet = "turtle",
     dateien = { "bodyguard.lua" }, braucht = { "kampf-basis" },
   },
+  fackeln = {
+    text = "Fackeln (Turtle: dunkle Stellen nach Lichtlevel ausleuchten)", geraet = "turtle",
+    dateien = { "fackeln.lua", "fackeln_kern.lua" },
+  },
 
   -- Computer
   office = {
@@ -58,18 +62,44 @@ return {
     dateien = { "desktop.lua" },
   },
 
+  -- Modpack-Peripherie (siehe Wiki: Modpack-Peripherie)
+  energie = {
+    text = "Energie-Monitor (Speicher, Energy Detector, Energy Meter)", geraet = "computer",
+    dateien = { "energie.lua" }, braucht = { "netz-basis" },
+  },
+  lager = {
+    text = "Lager-Terminal (ME/RS Bridge: suchen, auslagern, herstellen)", geraet = "computer",
+    dateien = { "lager.lua" }, braucht = { "netz-basis" },
+  },
+
+  -- Pocket-Computer
+  mobil = {
+    text = "Mobil (Funknetz, Anmeldung, Dateien, KI)", geraet = "pocket",
+    dateien = { "mobil.lua", "mobilnetz.lua" },
+    braucht = { "netz-basis", "ad-basis", "smb-client", "ai-client", "funk-tls" },
+  },
+  zugangspunkt = {
+    text = "Funk-Zugangspunkt fuer Pocket-Computer",
+    dateien = { "zugangspunkt.lua" },
+    braucht = { "ent-krypto", "funk-tls" },   -- ent-krypto fuer den optionalen Schluessel
+  },
+  ["funk-tls"] = {
+    text = "Ueber Funk nur TLS (Filter fuer Pocket und Zugangspunkt)", intern = true,
+    dateien = { "tlsfilter.lua" },
+  },
+
   -- Internet
   ["netz-basis"] = {
     text = "Netzwerk-Grundlage (IP-Stack, Assistent, Werkzeug)", intern = true,
-    dateien = { "ipstack.lua", "ui.lua", "netzwerk.lua", "netzassistent.lua" },
+    dateien = { "ipstack.lua", "ui.lua", "netzwerk.lua", "netzassistent.lua", "cttp.lua" },
   },
   browser = {
     text = "Webbrowser", geraet = "computer",
-    dateien = { "browser.lua" }, braucht = { "netz-basis" },
+    dateien = { "browser.lua" }, braucht = { "netz-basis", "tls" },
   },
   mail = {
     text = "Mailprogramm", geraet = "computer",
-    dateien = { "mail.lua" }, braucht = { "netz-basis" },
+    dateien = { "mail.lua" }, braucht = { "netz-basis", "tls" },
   },
   router = {
     text = "Router mit automatischem Routing und Firewall",
@@ -85,11 +115,19 @@ return {
   },
   webserver = {
     text = "Webserver",
-    dateien = { "webserver.lua" }, braucht = { "netz-basis" },
+    dateien = { "webserver.lua" }, braucht = { "netz-basis", "tls" },
   },
   mailserver = {
     text = "Mailserver",
-    dateien = { "mailserver.lua" }, braucht = { "netz-basis" },
+    dateien = { "mailserver.lua" }, braucht = { "netz-basis", "tls" },
+  },
+  gitspiegel = {
+    text = "Git-Spiegel (Repo-Stand fuer Computer ohne HTTP)",
+    dateien = { "gitspiegel.lua" }, braucht = { "netz-basis", "tls" },
+  },
+  radio = {
+    text = "Radio (Sender, Empfaenger, Durchsagen)", geraet = "computer",
+    dateien = { "radio.lua", "radio_kern.lua" }, braucht = { "netz-basis" },
   },
 
   -- Enterprise-Infrastruktur (Bibliotheken, Clients, Server)

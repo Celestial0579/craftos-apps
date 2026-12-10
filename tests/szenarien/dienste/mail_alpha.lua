@@ -1,0 +1,5 @@
+-- Mailserver fuer alpha.test auf 10.0.0.25 (traegt mail.alpha.test + MX ein)
+local T = require("t")
+periphemu.create("top", "modem")
+T.netz("10.0.0.25")
+shell.run("/Apps/mailserver.lua", "alpha.test")

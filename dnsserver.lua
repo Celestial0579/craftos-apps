@@ -110,13 +110,29 @@ local function gueltigerName(n)
   return type(n) == "string" and #n <= 64 and n:match("^[%w_%-%.]+$") ~= nil
 end
 
-local function holeRecord(fest, name)
-  return fest[name] or eintraege[name]
+-- Feste Eintraege gehen vor, aber nur fuer ihren eigenen Typ. A und CNAME
+-- zaehlen dabei zusammen (beide bestimmen die Adresse des Namens). So
+-- verdeckt z. B. ein fester A-Record nicht den eingetragenen MX derselben
+-- Domain - eine Domain kann Webserver (A) und Mailserver (MX) zugleich sein.
+local ADRESSE = { A = true, CNAME = true }
+
+local function festFuer(fest, name, rtype)
+  local f = fest[name]
+  if not f then return nil end
+  if ADRESSE[rtype] then
+    if f.A ~= nil or f.CNAME ~= nil then return f end
+  elseif f[rtype] ~= nil then
+    return f
+  end
+end
+
+local function holeRecord(fest, name, rtype)
+  return festFuer(fest, name, rtype) or eintraege[name]
 end
 
 local function loeseA(fest, name, tiefe)
   if (tiefe or 0) > 5 then return nil end
-  local r = holeRecord(fest, name)
+  local r = holeRecord(fest, name, "A")
   if not r then return nil end
   if r.A then return r.A end
   if r.CNAME then return loeseA(fest, r.CNAME, (tiefe or 0) + 1) end
@@ -129,7 +145,7 @@ local function beantworteLokal(fest, name, rtype)
     if a then return true, { ip = a, wert = a } end
     return false
   end
-  local r = holeRecord(fest, name)
+  local r = holeRecord(fest, name, rtype)
   if not r then return false end
   if rtype == "CNAME" and r.CNAME then
     return true, { wert = r.CNAME }
@@ -185,11 +201,11 @@ ip.starte(function()
           weiterfragen(name, rtype, von, port)
         end
       elseif d.typ == "eintragen" then
-        local festRec = fest[name]
+        local festRec = festFuer(fest, name, rtype)
         local alt = eintraege[name]
         local owners = (alt and alt.owners) or {}
         local owner = owners[rtype] or (rtype == "A" and alt and (alt.owner or alt.A)) or nil
-        if festRec and festRec[rtype] ~= nil then
+        if festRec then
           local gleich = (rtype == "A" and festRec.A == von)
           sock:senden(von, port, { typ = "eingetragen", ok = gleich, fehler = "Fester Eintrag" })
         elseif owner and owner ~= von then

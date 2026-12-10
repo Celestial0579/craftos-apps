@@ -39,32 +39,65 @@ end
 local W, H = native.getSize()
 
 -- ================= Einstellungen =================
+-- Gueltige Werte: Hintergrund eine der 16 Farben, Uhr "echt" oder "spiel".
+-- Was nicht passt, wird ignoriert (sonst stuerzt das Zeichnen ab).
+local FARBEN = {}
+for _, v in pairs(colors) do
+  if type(v) == "number" then FARBEN[v] = true end
+end
+local PROFIL_WERTE = {
+  hintergrund = function(v) return FARBEN[v] == true end,
+  uhr = function(v) return v == "echt" or v == "spiel" end,
+}
+-- Nur die gueltigen Benutzerwerte aus t (Rest, z. B. "programme", faellt weg)
+local function profilWerte(t)
+  local w = {}
+  if type(t) ~= "table" then return w end
+  for k, gueltig in pairs(PROFIL_WERTE) do
+    if gueltig(t[k]) then w[k] = t[k] end
+  end
+  return w
+end
+
+-- Programmliste des Rechners: nur Eintraege mit Name und Pfad (Text)
+local function programmeAus(liste)
+  local erg = {}
+  if type(liste) ~= "table" then return erg end
+  for _, p in ipairs(liste) do
+    if type(p) == "table" and type(p.name) == "string" and type(p.pfad) == "string" then
+      erg[#erg + 1] = { name = p.name, pfad = p.pfad, farbe = FARBEN[p.farbe] and p.farbe or nil }
+    end
+  end
+  return erg
+end
+
 local cfg = { hintergrund = colors.cyan, uhr = "spiel", programme = {} }
-if fs.exists(KONFIG) then
+pcall(function()
   local f = fs.open(KONFIG, "r")
+  if not f then return end
   local t = textutils.unserialize(f.readAll() or "")
   f.close()
-  if type(t) == "table" then
-    for k, v in pairs(t) do cfg[k] = v end
-  end
-end
+  if type(t) ~= "table" then return end
+  for k, v in pairs(profilWerte(t)) do cfg[k] = v end
+  cfg.programme = programmeAus(t.programme)
+end)
+
+local function kopie(t) return textutils.unserialize(textutils.serialize(t)) end
+-- Einstellungen des Rechners. Mit Roaming-Profil (GPO) kommen die des
+-- Benutzers darueber; bei jeder Anmeldung geht es von hier aus los.
+local basisCfg = kopie(cfg)
 
 local adMod, smbMod, scMod, proto = nil, nil, nil, nil
 local mitDiensten   -- weiter unten: Netzwerkzugriff ohne Verklemmung
+local profil = {}   -- weiter unten: Roaming-Profil (laden, speichern, sichern)
 
 local function speichereKonfig()
+  -- Mit Roaming-Profil gehoeren die Einstellungen dem Benutzer
+  if profil.speichern and profil.speichern() then return end
   local f = fs.open(KONFIG, "w")
   f.write(textutils.serialize(cfg))
   f.close()
-  if adMod and smbMod and adMod.isLoggedIn() and (adMod.getGPO().roamingProfile) then
-    local uid = adMod.getSession().user.uid
-    pcall(mitDiensten, function()
-      local dir = "/net/profiles/" .. uid
-      if not fs.exists(dir) then fs.makeDir(dir) end
-      local pf = fs.open(dir .. "/desktop.cfg", "w")
-      if pf then pf.write(textutils.serialize(cfg)); pf.close() end
-    end)
-  end
+  basisCfg = kopie(cfg)
 end
 
 local C = {
@@ -94,6 +127,9 @@ local zeichenTimer = nil
 local naechsteNr = 0
 local netz = nil           -- gemeinsamer IP-Stack (falls vorhanden)
 local netzFehler = nil
+local profilFehler = nil   -- Roaming-Profil liess sich nicht laden (Taskleiste)
+local angemeldetAls = nil  -- Benutzer der Desktop-Sitzung (bleibt beim Sperren bekannt)
+local uhrTimer = nil       -- Sekundentakt der Hauptschleife (Uhr, Ablauf-Pruefung)
 
 -- ================= Programme =================
 local starteProgramm, starteFunktion   -- weiter unten
@@ -138,6 +174,7 @@ local function programmListe()
     { "ad_admin.lua", "AD-Admin", colors.red },
     { "netzwerk.lua", "Netzwerk", colors.green },
     { "netzassistent.lua", "Netz-Assistent", colors.lime },
+    { "radio.lua", "Radio", colors.pink },
   }
   for _, b in ipairs(bekannt) do
     local pfad = findeApp(b[1])
@@ -152,8 +189,8 @@ local function programmListe()
     liste[#liste + 1] = { name = "Lua", farbe = colors.lightBlue, programm = "lua" }
   end
   for _, p in ipairs(cfg.programme or {}) do
-    if p.name and p.pfad and istErlaubt(p.name) then
-      liste[#liste + 1] = { name = p.name, farbe = p.farbe or colors.white, programm = p.pfad }
+    if type(p) == "table" and type(p.name) == "string" and type(p.pfad) == "string" and istErlaubt(p.name) then
+      liste[#liste + 1] = { name = p.name, farbe = FARBEN[p.farbe] and p.farbe or colors.white, programm = p.pfad }
     end
   end
   return liste
@@ -164,7 +201,7 @@ local function startEintrag(e)
   else starteProgramm(e.name, e.programm) end
 end
 
-local adSperren -- weiter unten definiert
+local adSperren, adAbmelden -- weiter unten definiert
 
 local function menueEintraege()
   local liste = {}
@@ -181,8 +218,8 @@ local function menueEintraege()
   if adMod then
     liste[#liste + 1] = { text = "Sperren / Abmelden", aktion = function() if adSperren then adSperren() end end }
   end
-  liste[#liste + 1] = { text = "Neu starten", aktion = function() os.reboot() end }
-  liste[#liste + 1] = { text = "Herunterfahren", aktion = function() os.shutdown() end }
+  liste[#liste + 1] = { text = "Neu starten", aktion = function() if adAbmelden then adAbmelden() end os.reboot() end }
+  liste[#liste + 1] = { text = "Herunterfahren", aktion = function() if adAbmelden then adAbmelden() end os.shutdown() end }
   if not ld.disableShell then
     liste[#liste + 1] = { text = "Desktop beenden", aktion = function() laeuft = false end }
   end
@@ -307,7 +344,11 @@ starteProgramm = function(titel, programm, ...)
     term.setTextColor(colors.white)
     term.clear()
     term.setCursorPos(1, 1)
-    local env = {}
+    -- Die Shell des Desktops als Eltern-Shell mitgeben: sonst haelt sich die
+    -- Fenster-Shell fuer die erste Shell des Rechners, fuehrt /startup.lua
+    -- erneut aus (z. B. einen zweiten Desktop im Terminal-Fenster) und kennt
+    -- den Suchpfad aus der GPO (pathExtra) nicht.
+    local env = { shell = shell }
     if adMod and adMod.isLoggedIn() and not adMod.isAdmin() then
       local ld = adMod.getGPO().lockdown or {}
       if ld.disableTerminate then
@@ -376,8 +417,10 @@ local function zeichneTaskleiste()
   elseif netzFehler then
     uhr = " Netzfehler |" .. uhr
   end
-  if adMod and adMod.isLoggedIn() then
-    uhr = " [" .. adMod.getSession().user.uid .. "] |" .. uhr
+  if profilFehler then uhr = " Profilfehler |" .. uhr end
+  local s = adMod and adMod.getSession()
+  if s and s.user then
+    uhr = " [" .. tostring(s.user.uid) .. "] |" .. uhr
   end
   local x = 9
   local f = fokus()
@@ -659,7 +702,10 @@ local dienste = {}
 
 local function fortsetzenDienst(d, e)
   if d.tot then return end
-  if d.filter and e[1] ~= d.filter and e[1] ~= "terminate" then return end
+  -- Strg+T gilt dem Programm im Fenster, nie den Hintergrunddiensten (sonst
+  -- beendete Strg+T am Anmeldedialog z. B. die Lock-Verlaengerung von SMB)
+  if e[1] == "terminate" then return end
+  if d.filter and e[1] ~= d.filter then return end
   local vorher = term.redirect(d.term)
   local ok, filter = coroutine.resume(d.co, table.unpack(e, 1, e.n or #e))
   d.term = term.current()
@@ -676,6 +722,10 @@ local function fortsetzenDienst(d, e)
 end
 
 local function starteDienst(name, fn)
+  -- beendete Dienste (z. B. erledigte Token-Widerrufe) aufraeumen
+  for i = #dienste, 1, -1 do
+    if dienste[i].tot then table.remove(dienste, i) end
+  end
   local d = { name = name, co = coroutine.create(fn) }
   d.term = window.create(native, 1, 1, W, H - 1, false)   -- Ausgaben unsichtbar
   dienste[#dienste + 1] = d
@@ -688,15 +738,20 @@ end
 -- Netz bis zum Timeout still. In Fenstern (eigene Coroutine) pumpt schon die
 -- Hauptschleife, dort wird fn direkt ausgefuehrt.
 --   sperreTerminate = true: Strg+T erreicht fn nicht (Login-Bildschirm)
+--   maxSekunden: danach wird fn liegen gelassen (Rueckgabe nil). Nur fuer
+--     Aufrufe ohne geteilten Zustand (z. B. Token widerrufen beim Beenden),
+--     SMB begrenzt seine Zugriffe selbst (smb_client.mitZeitlimit).
 local hauptCo = coroutine.running()
-mitDiensten = function(fn, sperreTerminate)
+mitDiensten = function(fn, sperreTerminate, maxSekunden)
   if coroutine.running() ~= hauptCo then return fn() end
   local co = coroutine.create(fn)
+  local frist = maxSekunden and os.startTimer(maxSekunden)
   local erg = table.pack(coroutine.resume(co))
   while erg[1] and coroutine.status(co) ~= "dead" do
     local filter = erg[2]
     local e = table.pack(os.pullEventRaw())
     local typ = e[1]
+    if frist and typ == "timer" and e[2] == frist then return nil end
     if typ ~= "key" and typ ~= "char" and typ ~= "key_up" and typ ~= "paste"
       and typ:sub(1, 6) ~= "mouse_" then
       for _, d in ipairs(dienste) do fortsetzenDienst(d, e) end
@@ -728,32 +783,206 @@ local function netzStarten()
   starteDienst("dhcp", function() modul.dhcpWennNoetig() end)
 end
 
+-- ================= Roaming-Profil =================
+-- Mit GPO roamingProfile gehoeren die Desktop-Einstellungen dem Benutzer.
+-- Sie liegen auf dem Server (/net/profiles/<uid>/desktop.cfg) und als Kopie
+-- lokal (/.profile/<uid>.cfg) fuer den Fall, dass der Server nicht erreichbar
+-- ist. Zum Profil gehoeren nur Hintergrund und Uhr (profilWerte, geprueft);
+-- die Programmliste bleibt Sache des Rechners.
+--   Server: { stand, cfg }    lokal: { stand, cfg, offen }
+-- "stand" = Zeitpunkt der letzten Aenderung (os.epoch "utc"). Der neuere
+-- Stand gewinnt: Eine offline gemachte Aenderung ("offen" = noch nicht auf
+-- dem Server) wird beim naechsten Speichern, Sperren, Abmelden oder Anmelden
+-- nur hochgeladen, wenn der Server nichts Neueres hat.
+-- Jeder Serverzugriff hat ein Zeitlimit: Fehlt SMB oder der DC, haengt nichts.
+local PROFIL_ZEIT = 5      -- Sekunden fuer Laden bzw. Speichern
+local ABMELDE_ZEIT = 5     -- Sekunden fuer Profil + Datei-Locks beim Sperren/Abmelden
+local PROFIL_LOKAL = "/.profile"
+local profilStand = 0      -- Stand der Profilwerte, die gerade in cfg stehen
+
+local function roamingBenutzer()
+  local s = adMod and smbMod and adMod.getSession()
+  if s and s.user and type(s.gpo) == "table" and s.gpo.roamingProfile then
+    return s.user.uid
+  end
+end
+
+local function lokalerPfad(uid) return PROFIL_LOKAL .. "/" .. uid .. ".cfg" end
+
+-- Stand pruefen: Zahl, nicht in der Zukunft (sonst gewaenne eine
+-- manipulierte Kopie fuer immer)
+local function gueltigerStand(v)
+  v = tonumber(v)
+  if v and v >= 0 and v <= os.epoch("utc") + 60000 then return v end
+  return 0
+end
+
+-- Profil aus Text (Server oder lokale Kopie); nil, wenn unbrauchbar: nicht
+-- lesbar oder ein Wert ungueltig. Eine solche Kopie gilt nicht und
+-- ueberschreibt auch keine gute (egal, welchen Stand sie angibt).
+-- Alte Form ohne Stand: nur die Werte (Server) bzw. { cfg, offen } (lokal)
+-- - eine alte offene lokale Kopie gilt als neuer als ein altes Serverprofil.
+local function profilAusText(text)
+  local ok, t = pcall(textutils.unserialize, text or "")
+  if not ok or type(t) ~= "table" then return nil end
+  local werte = type(t.cfg) == "table" and t.cfg or t
+  for k, gueltig in pairs(PROFIL_WERTE) do
+    if werte[k] ~= nil and not gueltig(werte[k]) then return nil end
+  end
+  if werte == t then
+    return { stand = 0, cfg = profilWerte(t), offen = false }
+  end
+  local offen = t.offen == true
+  local stand = t.stand == nil and (offen and 1 or 0) or gueltigerStand(t.stand)
+  return { stand = stand, cfg = profilWerte(t.cfg), offen = offen }
+end
+
+-- Lokale Kopie lesen (nil, wenn keine oder kaputt)
+local function lokalesProfil(uid)
+  local ok, p = pcall(function()
+    local f = fs.open(lokalerPfad(uid), "r")
+    if not f then return nil end
+    local text = f.readAll()
+    f.close()
+    return profilAusText(text)
+  end)
+  return ok and p or nil
+end
+
+-- Lokale Kopie schreiben. Rueckgabe false, wenn das nicht geht (z. B.
+-- Platte voll) - der Desktop laeuft trotzdem weiter.
+local function lokalSpeichern(uid, p)
+  return (pcall(function()
+    if not fs.exists(PROFIL_LOKAL) then fs.makeDir(PROFIL_LOKAL) end
+    local f = fs.open(lokalerPfad(uid), "w")
+    if not f then error("nicht schreibbar", 0) end
+    f.write(textutils.serialize({ stand = p.stand, cfg = profilWerte(p.cfg), offen = p.offen == true }))
+    f.close()
+  end))
+end
+
+-- Laufen im aktuellen Kontext, das Zeitlimit setzt der Aufrufer.
+-- Speichern erst mit close: Scheitert es, meldet close einen Fehler und
+-- auf dem Server bleibt das alte Profil.
+local function aufServer(uid, p)
+  local dir = "/net/profiles/" .. uid
+  if not fs.exists(dir) then fs.makeDir(dir) end
+  local text = textutils.serialize({ stand = p.stand, cfg = profilWerte(p.cfg) })
+  local f, err = fs.open(dir .. "/desktop.cfg", "w")
+  if not f then error(err or "Profil nicht schreibbar", 0) end
+  f.write(text)
+  f.close()
+end
+
+-- Profil vom Server; nil = keins vorhanden. Nicht lesbar: Fehler
+local function vomServer(uid)
+  local p = "/net/profiles/" .. uid .. "/desktop.cfg"
+  if not fs.exists(p) then return nil end
+  local f, err = fs.open(p, "r")
+  if not f then error(err or "Profil nicht lesbar", 0) end
+  local text = f.readAll()
+  f.close()
+  return profilAusText(text)
+end
+
+-- Abgleich mit dem Server (im Zeitlimit): Ist die lokale Kopie offen und
+-- neuer als der Server (oder hat der Server keins), wird sie hochgeladen,
+-- sonst gilt der Server. Rueckgabe: das gueltige Profil (offen = false)
+-- oder nil, wenn es weder auf dem Server noch offen lokal eins gibt.
+local function abgleichen(uid, lokal)
+  local server = vomServer(uid)
+  if lokal and lokal.offen and (not server or lokal.stand > server.stand) then
+    aufServer(uid, lokal)
+    return { stand = lokal.stand, cfg = lokal.cfg, offen = false }
+  end
+  if server then server.offen = false end
+  return server
+end
+
+-- fn mit Zeitlimit; im Hauptprogramm laufen die Dienste (IP-Stack) weiter
+local function netzAufgabe(sekunden, fn)
+  local ok, ok2, erg = pcall(mitDiensten, function()
+    return smbMod.mitZeitlimit(sekunden, fn)
+  end, true)
+  if ok and ok2 then return true, erg end
+  return false, ok and erg or ok2
+end
+
+-- Einstellungen geaendert. Rueckgabe false = kein Roaming (lokal speichern)
+function profil.speichern()
+  local uid = roamingBenutzer()
+  if not uid then return false end
+  local stand = math.max(os.epoch("utc"), profilStand + 1)
+  profilStand = stand
+  local p = { stand = stand, cfg = profilWerte(cfg), offen = true }
+  lokalSpeichern(uid, p)
+  if netzAufgabe(PROFIL_ZEIT, function() aufServer(uid, p) end) then
+    -- Nur als hochgeladen vermerken, wenn inzwischen keine neuere
+    -- Aenderung kam (z. B. aus einem zweiten Einstellungsfenster)
+    if profilStand == stand then
+      p.offen = false
+      lokalSpeichern(uid, p)
+    end
+  end
+  return true
+end
+
+-- Nach jeder Anmeldung: Einstellungen des Rechners, darueber das Profil
+function profil.laden()
+  cfg = kopie(basisCfg)
+  profilStand = 0
+  profilFehler = nil
+  local uid = roamingBenutzer()
+  if not uid then return end
+  local lokal = lokalesProfil(uid)
+  local ok, p = netzAufgabe(PROFIL_ZEIT, function() return abgleichen(uid, lokal) end)
+  if ok and p then lokalSpeichern(uid, p) end
+  -- Ohne Server (oder ohne Profil dort) gilt die lokale Kopie
+  local quelle = (ok and p) or lokal
+  if quelle then
+    for k, v in pairs(profilWerte(quelle.cfg)) do cfg[k] = v end
+    profilStand = quelle.stand
+  end
+end
+
+-- Beim Sperren und Abmelden: offene Aenderungen sichern (nur, wenn der
+-- Server nichts Neueres hat) und die Datei-Locks freigeben - zusammen
+-- hoechstens ABMELDE_ZEIT Sekunden
+function profil.sichern()
+  if not (adMod and smbMod and adMod.getSession()) then return end
+  local uid = roamingBenutzer()
+  local lokal = uid and lokalesProfil(uid)
+  netzAufgabe(ABMELDE_ZEIT, function()
+    if lokal and lokal.offen then
+      local ok, p = pcall(abgleichen, uid, lokal)
+      if ok and p then lokalSpeichern(uid, p) end
+    end
+    smbMod.releaseAllLocks()
+  end)
+end
+
 local function wendeGpoAn()
   if not adMod or not adMod.isLoggedIn() then return end
   local gpo = adMod.getGPO()
-  local s = adMod.getSession()
   if shell and type(gpo.pathExtra) == "table" then
     local p = shell.path()
     for _, extra in ipairs(gpo.pathExtra) do
-      if not (":" .. p .. ":"):find(":" .. extra .. ":", 1, true) then
+      if type(extra) == "string" and not (":" .. p .. ":"):find(":" .. extra .. ":", 1, true) then
         p = p .. ":" .. extra
       end
     end
     shell.setPath(p)
   end
-  if smbMod and gpo.roamingProfile and s and s.user then
-    pcall(mitDiensten, function()
-      local pf = "/net/profiles/" .. s.user.uid .. "/desktop.cfg"
-      if fs.exists(pf) then
-        local f = fs.open(pf, "r")
-        local t = textutils.unserialize(f.readAll() or "")
-        f.close()
-        if type(t) == "table" then
-          for k, v in pairs(t) do cfg[k] = v end
-        end
-      end
-    end)
+  -- Ein Fehler beim Profil darf den Desktop nicht beenden (die Sitzung
+  -- bliebe sonst in der Shell aktiv): dann gelten die Rechner-Einstellungen
+  local ok, fehler = pcall(profil.laden)
+  if not ok then
+    cfg = kopie(basisCfg)
+    profilStand = 0
+    profilFehler = tostring(fehler)
+    netzFehler = "Profil: " .. tostring(fehler)
   end
+  neuZeichnen = true
 end
 
 -- Modaler Login-/Lock-/UAC-Dialog, der Hintergrunddienste (ipstack) weiterpumpt.
@@ -929,21 +1158,85 @@ local function anmeldungErzwingen(titel, grund)
   until adMod.isLoggedIn()
 end
 
--- Abmelden: SMB-Locks freigeben, Token am DC widerrufen
-local function abmelden()
-  pcall(mitDiensten, function()
-    if smbMod then pcall(smbMod.releaseAllLocks) end
-    adMod.logout()
-  end, true)
+-- Bildschirm sofort abdecken, auch wenn das Sichern noch ein paar Sekunden
+-- dauert (z. B. weil der Fileserver nicht antwortet)
+local function sperrBild(text)
+  native.setBackgroundColor(colors.blue)
+  native.clear()
+  native.setTextColor(colors.white)
+  native.setCursorPos(math.max(1, math.floor((W - #text) / 2) + 1), math.max(1, math.floor(H / 2)))
+  native.write(text)
+end
+
+-- Abmelden: Roaming-Profil sichern und SMB-Locks freigeben (zusammen
+-- hoechstens ABMELDE_ZEIT Sekunden), dann sofort lokal abmelden. Das Token
+-- widerruft beim Sperren ein Hintergrunddienst, damit ein nicht erreichbarer
+-- DC den Sperrbildschirm nicht aufhaelt. endgueltig = Desktop beenden, Neustart
+-- oder Herunterfahren: Widerruf sofort, aber hoechstens WIDERRUF_ZEIT Sekunden.
+local WIDERRUF_ZEIT = 3
+local function abmelden(endgueltig)
+  pcall(profil.sichern)
+  local alt = adMod.abmeldenLokal()
   _G.__ad_session = nil
+  local token = alt and alt.token
+  if not token then return end
+  if endgueltig then
+    pcall(mitDiensten, function() adMod.widerrufen(token, WIDERRUF_ZEIT) end, true, WIDERRUF_ZEIT + 1)
+  else
+    starteDienst("widerruf", function() adMod.widerrufen(token) end)
+  end
+end
+
+local function sitzungsBenutzer()
+  local s = adMod and adMod.getSession()
+  return s and s.user and s.user.uid or nil
+end
+
+-- Alle Fenster beenden (wie der Schliessen-Knopf). Ohne Sitzung: der
+-- Aufraeumcode der Programme soll nicht mit den Rechten des Neuen laufen.
+local function alleFensterSchliessen()
+  local sitzung = _G.__ad_session
+  _G.__ad_session = nil
+  local liste = {}
+  for _, a in ipairs(apps) do liste[#liste + 1] = a end
+  for _, a in ipairs(liste) do
+    for _ = 1, 3 do
+      if a.beendet then break end
+      fortsetzen(a, { "terminate", n = 1 })
+    end
+    entferne(a)
+  end
+  _G.__ad_session = sitzung
+  menueOffen, ziehen, mausZiel = false, nil, nil
 end
 
 adSperren = function()
   if not adMod then return end
+  sperrBild("Desktop wird gesperrt ...")
   abmelden()
   anmeldungErzwingen("Desktop gesperrt", "Bitte neu anmelden")
+  local neu = sitzungsBenutzer()
+  if neu ~= angemeldetAls then
+    -- Benutzerwechsel: Fenster des Vorgaengers schliessen. Sonst saehe der
+    -- Neue dessen Daten und koennte z. B. ein offenes Terminal trotz
+    -- Lockdown-GPO weiterbenutzen.
+    alleFensterSchliessen()
+  end
+  angemeldetAls = neu
   wendeGpoAn()
   neuZeichnen = true
+  -- Der Sperrdialog hat alle Ereignisse abgeholt, auch den Sekundentakt.
+  -- Ohne neuen Timer bliebe die Uhr stehen und ein abgelaufenes Token
+  -- wuerde den Desktop nie wieder sperren.
+  if uhrTimer then uhrTimer = os.startTimer(1) end
+end
+
+-- Vor Neustart und Herunterfahren: Profil sichern, Token widerrufen
+adAbmelden = function()
+  if adMod and adMod.getSession() then
+    sperrBild("Abmelden ...")
+    abmelden(true)
+  end
 end
 
 _G.__ad_sudo = function(grund)
@@ -971,6 +1264,9 @@ local function enterpriseStarten()
 
   smbMod = ladeModul("smb_client")
   if smbMod then starteDienst("smb", smbMod.daemon) end
+  -- Token vor Ablauf erneuern (bei 80 % der Laufzeit); klappt das nicht,
+  -- sperrt der Sekundentakt den Desktop wie bisher beim Ablauf
+  if adMod.daemon then starteDienst("ad", adMod.daemon) end
 
   -- Auf DHCP warten (max 3s), falls noch keine IP vorhanden
   if netz.cfg and netz.cfg.dhcp and not netz.meineIp() then
@@ -983,6 +1279,7 @@ local function enterpriseStarten()
   end
 
   anmeldungErzwingen("Enterprise Login", "Anmeldung an " .. adMod.ladeCfg().domain)
+  angemeldetAls = sitzungsBenutzer()
   wendeGpoAn()
 end
 
@@ -1149,7 +1446,6 @@ local function menueTaste(k)
 end
 
 -- ================= Hauptschleife =================
-local uhrTimer
 local alt = { gedrueckt = false, allein = false }
 
 local function hauptschleife()
@@ -1226,6 +1522,10 @@ local function hauptschleife()
       -- Monitor-Betrieb: Maus des Computers ignorieren
     elseif typ == "desktop_neu" then
       neuZeichnen = true
+    elseif typ == "ad_sitzung_erneuert" then
+      -- GPO und Gruppen kommen bei der Erneuerung frisch vom DC
+      neuZeichnen = true
+      anAlle(e)
     elseif typ == "term_resize" or (typ == "monitor_resize" and e[2] == monitorName) then
       W, H = native.getSize()
       for _, a in ipairs(apps) do platziere(a) end
@@ -1247,9 +1547,15 @@ local function hauptschleife()
 end
 
 netzStarten()
-enterpriseStarten()
-local ok, fehler = pcall(hauptschleife)
-if adMod then abmelden() end
+-- Fehler beim Start (auch nach der ersten Anmeldung) wie Fehler in der
+-- Hauptschleife: Desktop endet, die Sitzung wird vorher beendet - sonst
+-- stuende die Shell mit Token und Erneuerungs-Geheimnis des Benutzers da
+local ok, fehler = pcall(enterpriseStarten)
+if ok then ok, fehler = pcall(hauptschleife) end
+if adAbmelden then pcall(adAbmelden) end
+-- Scheiterte schon das Abmelden: wenigstens lokal (das Token laeuft ab, das
+-- Erneuerungs-Geheimnis steht nur in der Sitzung)
+_G.__ad_session = nil
 if netz then netz.dienstStoppen() end
 term.redirect(native)
 native.setBackgroundColor(colors.black)

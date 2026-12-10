@@ -186,12 +186,20 @@ end
 
 ip.starte(function()
   print("AI-Gateway auf " .. tostring(ip.meineIp()) .. ":" .. cfg.port .. " -> " .. cfg.baseUrl)
-  local okA = ip.dnsEintragen(cfg.host)
-  local okSrv = ip.dnsEintragen("_ai._tcp." .. cfg.domain, "SRV", {
-    prio = 10, weight = 10, port = cfg.port, target = cfg.host
-  })
-  if okA and okSrv then
-    print("DNS: " .. cfg.host .. " + _ai._tcp." .. cfg.domain)
+  -- Im DNS eintragen; startet der DNS-Server spaeter, im Hintergrund
+  -- weiter versuchen, bis es klappt
+  local function dnsEintragen()
+    local okA = ip.dnsEintragen(cfg.host)
+    local okSrv = ip.dnsEintragen("_ai._tcp." .. cfg.domain, "SRV", {
+      prio = 10, weight = 10, port = cfg.port, target = cfg.host
+    })
+    if okA and okSrv then
+      print("DNS: " .. cfg.host .. " + _ai._tcp." .. cfg.domain)
+      return true
+    end
+  end
+  if not dnsEintragen() then
+    ip.prozess(function() repeat os.sleep(5) until dnsEintragen() end, "ai-dns")
   end
   if cfg.apiKey == "" then
     printError("Hinweis: Bitte apiKey in " .. CFG_PATH .. " eintragen.")

@@ -28,6 +28,11 @@ netzwerk dns <name>          # Namensauflösung
 | „DC hat keinen Cryptographic Accelerator“ | Block fehlt am DC | Accelerator anschließen, DC neu starten |
 | Smartcard: „readonly“ beim Ausstellen | Karte ist schon ausgestellt | neue Karte nehmen |
 | Smartcard: „gesperrt“ | zu viele falsche PINs | `smartcard_admin unlock <uid>` |
+| Desktop sperrt mitten in der Arbeit | Anmeldung abgelaufen, Verlängerung ging nicht (DC nicht erreichbar, Konto deaktiviert, Passwort geändert, Karte gesperrt, Höchstdauer erreicht) | DC erreichbar? Neu anmelden |
+| Desktop sperrt jede Stunde | DC ohne TLS: dann keine Verlängerung | TLS einrichten (`tls_ca`) oder `erneuerungOhneTls = true` am DC |
+| `/net`: „Datei wird gerade verwendet“ | anderer Rechner hat sie offen | warten: offene Dateien werden spätestens nach `lockTtl` (Standard 60 s) frei, wenn der andere Rechner weg ist |
+| Einstellungen fehlen am anderen Rechner | Fileserver war beim Ändern nicht erreichbar | am ersten Rechner sperren oder neu anmelden – dann wird hochgeladen (außer, am Fileserver liegt schon eine neuere Änderung) |
+| Taskleiste zeigt „Profilfehler“ | Roaming-Profil ließ sich nicht laden | Rechner-Einstellungen gelten; Fileserver und `/net/profiles/<benutzer>/desktop.cfg` prüfen, neu anmelden |
 
 ## Router-Anzeige lesen
 
@@ -60,4 +65,9 @@ python tests/run.py backbone --craftos "C:\Pfad\CraftOS-PC_console.exe"
 ```
 
 Das Szenario baut zwei Cores, zwei Standorte, Root-DNS und Webserver auf
-und prüft Routing, DNS, Firewall und den Ausfall eines Cores.
+und prüft Routing, DNS, Firewall und den Ausfall eines Cores. Weitere
+Szenarien: `syntax`, `tls`, `dienste` (DNS, DHCP, Mail über MX),
+`enterprise` (AD, Smartcard, SMB, KI), `desktop` (Login, Sperren,
+Token-Erneuerung, Roaming-Profil, GPO), `sitzung` (Verlängerung nur
+über TLS, Höchstdauer) und `smb` (Datei-Sperren, abgebrochenes Schreiben).
+Ohne Namen laufen alle.

@@ -2,6 +2,12 @@
 --
 --   browser [adresse]       z. B.  browser shop.mc/gaestebuch
 --
+-- Verschluesselung (CTTPS, Port 443): Mit /etc/tls_ca.pub laedt der Browser
+-- Seiten verschluesselt, wenn der Server es kann, und prueft dessen
+-- Zertifikat. Die Adresszeile zeigt dann cttps://, sonst cttp://.
+--   cttps://name/pfad   nur verschluesselt
+--   cttp://name/pfad    Klartext (ausser der Name hatte schon einmal TLS)
+--
 -- Bedienung:
 --   Tab / Pfeil runter+hoch   naechster/voriger Link bzw. Feld
 --   Enter                     Link oeffnen / Feld ausfuellen / Knopf druecken
@@ -13,6 +19,7 @@
 
 local ip = require("ipstack")
 local ui = require("ui")
+local cttp = require("cttp")
 local F = ui.F
 local args = { ... }
 
@@ -53,6 +60,10 @@ local function startseite()
     "",
     "## Lesezeichen",
   }
+  local tls = cttp.tls()
+  if tls and tls.caPub() then
+    table.insert(s, 4, "{grau}Verschluesselung: an (cttps), Seiten ohne TLS zeigen cttp://{}")
+  end
   local lz = ladeLesezeichen()
   if #lz == 0 then s[#s + 1] = "{grau}Noch keine - Strg, dann M merkt die aktuelle Seite.{}" end
   for _, a in ipairs(lz) do s[#s + 1] = "* [" .. a .. "](" .. a .. ")" end
@@ -61,47 +72,11 @@ local function startseite()
   return table.concat(s, "\n")
 end
 
--- ================= Adressen =================
-local function zerlege(adresse, basisHost)
-  adresse = adresse:gsub("^cttp://", "")
-  if adresse:sub(1, 1) == "/" then return basisHost, adresse end
-  local host, pfad = adresse:match("^([^/]+)(/.*)$")
-  if not host then host, pfad = adresse, "/" end
-  return host:lower(), pfad
-end
-
-local function kodiere(s)
-  return (tostring(s):gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", c:byte()) end))
-end
-
-local function felderText(felder)
-  local teile = {}
-  for k, v in pairs(felder or {}) do teile[#teile + 1] = kodiere(k) .. "=" .. kodiere(v) end
-  return table.concat(teile, "&")
-end
-
--- Holt eine Seite. Gibt status, typ, inhalt zurueck.
-local function hole(host, pfad, methode, felder)
-  local s, fehler = ip.tcpVerbinde(host, 80, 8)
-  if not s then return 0, "fehler", fehler end
-  local body = methode == "POST" and felderText(felder) or ""
-  s:senden(methode .. " " .. pfad .. " CTTP/1.0\nHost: " .. host .. "\nLaenge: " .. #body .. "\n\n" .. body)
-  local erste = s:zeile(15)
-  if not erste then s:schliessen(); return 0, "fehler", "Keine Antwort vom Server." end
-  local status = tonumber(erste:match("^CTTP/%S+%s+(%d+)")) or 0
-  local typ, laenge = "text", nil
-  while true do
-    local z = s:zeile(15)
-    if not z or z == "" then break end
-    local k, v = z:match("^([^:]+):%s*(.*)$")
-    if k then
-      k = k:lower()
-      if k == "inhalt-typ" then typ = v elseif k == "laenge" then laenge = tonumber(v) end
-    end
-  end
-  local inhalt = laenge and s:lese(laenge, 20) or s:alles(20)
-  s:schliessen()
-  return status, typ, inhalt
+-- ================= Laden =================
+-- Holt eine Seite (Verbindungsaufbau, TLS und gehaltene Verbindungen: cttp.lua).
+-- Gibt die Antwort zurueck oder nil, fehler.
+local function hole(ziel, methode, felder)
+  return cttp.hole(ip, ziel, { methode = methode, felder = felder, sekunden = 20 })
 end
 
 -- ================= Seitenaufbau =================
@@ -218,7 +193,8 @@ end
 -- ================= Browser =================
 local function browser()
   local W, H = ui.groesse()
-  local adresse, host = START, START
+  local adresse = START
+  local basis = nil           -- Ziel der aktuellen Seite (fuer relative Links)
   local verlauf = {}
   local zeilen, elemente, titel = {}, {}, nil
   local werte = {}            -- Formularfelder
@@ -266,22 +242,29 @@ local function browser()
   local function oeffne(ziel, methode, felder, ohneVerlauf)
     if ziel == START or ziel == "" then
       if not ohneVerlauf and adresse ~= START then verlauf[#verlauf + 1] = adresse end
-      adresse, host, quelle, typ = START, START, startseite(), "ccml"
+      adresse, basis, quelle, typ = START, nil, startseite(), "ccml"
       werte, oben = {}, 0
       neuAufbauen()
       return
     end
-    local h, pfad = zerlege(ziel, host ~= START and host or nil)
-    if not h then ui.meldung("Ungueltige Adresse."); return end
-    ui.fuss("Lade " .. h .. pfad .. " ...")
-    local status, t, inhalt = hole(h, pfad, methode or "GET", felder)
-    if status == 0 then
-      t, inhalt = "ccml", "@titel Fehler\n# Seite nicht erreichbar\n{rot}" .. tostring(inhalt)
-        .. "{}\n\nAdresse: " .. h .. pfad .. "\n\n[Zur Startseite](start)"
-    end
+    local z, zerr = cttp.zerlege(ziel, basis)
+    if not z then ui.meldung(zerr or "Ungueltige Adresse."); return end
+    local anzeige = cttp.adresse(z)
+    ui.fuss("Lade " .. anzeige .. " ...")
+    local a, fehler = hole(z, methode or "GET", felder)
+    local t, inhalt
     if not ohneVerlauf then verlauf[#verlauf + 1] = adresse end
-    adresse, host = h .. pfad, h
-    quelle, typ = inhalt, (t == "ccml" or t == "fehler") and "ccml" or "text"
+    if a then
+      t, inhalt = a.typ, a.inhalt
+      adresse, basis = a.adresse, a.ziel
+    else
+      fehler = tostring(fehler):gsub("[%[%]{}]", "")
+      t, inhalt = "ccml", "@titel Fehler\n# Seite nicht erreichbar\n{rot}" .. fehler .. "{}\n\n"
+        .. (fehler:find("^TLS") and "Die Verbindung ist nicht vertrauenswuerdig. Die Seite wird nicht angezeigt.\n\n" or "")
+        .. "Adresse: " .. anzeige .. "\n\n[Zur Startseite](start)"
+      adresse, basis = anzeige, z
+    end
+    quelle, typ = inhalt, (t == "ccml") and "ccml" or "text"
     if methode ~= "POST" then werte = {} end
     oben = 0
     neuAufbauen()
@@ -394,6 +377,7 @@ end
 
 ip.starte(function()
   local ok, fehler = pcall(browser)
+  cttp.schliesseAlle()
   ui.farbe(colors.white, colors.black)
   term.clear()
   term.setCursorPos(1, 1)

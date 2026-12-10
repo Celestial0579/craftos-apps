@@ -23,6 +23,10 @@ local cfg = proto.ladeCfg(CFG_PATH, {
   host = "dc.ad.local",
   port = tonumber(args[1]) or 389,
   tokenTtl = 3600,
+  -- Hoechstdauer einer Sitzung trotz Erneuerung (Stunden, 0 = unbegrenzt)
+  maxSitzungStunden = 12,
+  -- Erneuerungs-Geheimnis auch ohne TLS ausgeben (abhoerbar, siehe PROTOCOL.md)
+  erneuerungOhneTls = false,
   iter = 200,
   serviceSecret = "",
   maxSmartcardFails = 5,
@@ -186,6 +190,22 @@ local function istAdmin(user)
   return user and istInGruppe(user, "Domain Admins")
 end
 
+-- Ende der Sitzung (epoch-ms) fuer eine Anmeldung zum Zeitpunkt loginAt;
+-- nil = unbegrenzt
+local function sitzungsGrenze(loginAt)
+  local h = tonumber(cfg.maxSitzungStunden) or 0
+  if h <= 0 or not loginAt then return nil end
+  return loginAt + math.floor(h * 3600000)
+end
+
+-- Alle Tokens eines Kontos verwerfen (ausser `ausser`, z. B. dem Token,
+-- mit dem ein Benutzer gerade sein eigenes Passwort aendert)
+local function verwirfTokens(uid, ausser)
+  for k, tok in pairs(tokens) do
+    if tok.uid == uid and k ~= ausser then tokens[k] = nil end
+  end
+end
+
 local function validiereToken(tokenStr)
   if type(tokenStr) ~= "string" or tokenStr == "" then return nil end
   local t = tokens[tokenStr]
@@ -243,7 +263,8 @@ local function sichererUser(u)
 end
 
 -- ================= Request-Handler =================
-local function verarbeite(req, clientIp)
+-- verschluesselt = Anfrage kam ueber TLS
+local function verarbeite(req, clientIp, verschluesselt)
   local id = req.id
   local op = req.op
   if type(op) ~= "string" then
@@ -353,17 +374,33 @@ local function verarbeite(req, clientIp)
       speichereDb()
     end
 
-    local tokStr = krypto.randomHex(24) .. "." .. krypto.hmacSha256(db.dcSecret, uid .. ":" .. tostring(nowMs())):sub(1, 16)
-    local expiresAt = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    local jetzt = nowMs()
+    local tokStr = krypto.randomHex(24) .. "." .. krypto.hmacSha256(db.dcSecret, uid .. ":" .. tostring(jetzt)):sub(1, 16)
+    local grenze = sitzungsGrenze(jetzt)
+    local expiresAt = jetzt + (cfg.tokenTtl or 3600) * 1000
+    if grenze and expiresAt > grenze then expiresAt = grenze end
+    -- Erneuerungs-Geheimnis: nur der anmeldende Rechner bekommt es. Dienste
+    -- (SMB, AI) sehen nur das Token und koennen es deshalb nicht verlaengern.
+    -- Ohne TLS nur, wenn der Admin es erlaubt: Ein Mithoerer koennte die
+    -- Sitzung sonst bis zur Hoechstdauer selbst verlaengern.
+    local renewSecret
+    if verschluesselt or cfg.erneuerungOhneTls == true then renewSecret = krypto.randomHex(32) end
     tokens[tokStr] = {
       uid = uid,
       groups = u.groups,
       computerId = req.computerId,
       expiresAt = expiresAt,
+      loginAt = jetzt,
+      ip = clientIp,
+      authMode = mode,
+      cardPub = (mode == "smartcard") and u.smartcard.pub or nil,
+      renewSecret = renewSecret,
     }
     return proto.okResp(id, {
       token = tokStr,
       expiresAt = expiresAt,
+      renewSecret = renewSecret,
+      sitzungBis = grenze,
       user = sichererUser(u),
       gpo = effektiveGpo(u, req.computerId),
     })
@@ -389,6 +426,58 @@ local function verarbeite(req, clientIp)
   elseif op == "token_revoke" then
     if type(req.token) == "string" then tokens[req.token] = nil end
     return proto.okResp(id)
+
+  elseif op == "token_renew_challenge" then
+    -- Erneuerung, Schritt 1: Einmal-Challenge fuer genau dieses Token
+    local t = validiereToken(req.token)
+    if not t or not t.renewSecret then
+      return proto.errResp(id, "ERR_AUTH", "Token ungueltig oder abgelaufen")
+    end
+    local ch = krypto.randomHex(16)
+    challenges[ch] = { zweck = "renew", token = req.token, expiresAt = nowMs() + 30000 }
+    return proto.okResp(id, { challenge = ch })
+
+  elseif op == "token_renew" then
+    -- Erneuerung, Schritt 2: Nachweis mit dem Erneuerungs-Geheimnis
+    local ch = type(req.challenge) == "string" and challenges[req.challenge] or nil
+    challenges[req.challenge or ""] = nil -- Einmalverwendung
+    if not ch or ch.zweck ~= "renew" or ch.token ~= req.token or nowMs() > ch.expiresAt then
+      return proto.errResp(id, "ERR_AUTH", "Challenge ungueltig oder abgelaufen")
+    end
+    -- Token muss noch gelten, das Konto existieren und aktiv sein
+    local t, u = validiereToken(req.token)
+    if not t or not t.renewSecret then
+      return proto.errResp(id, "ERR_AUTH", "Token ungueltig oder abgelaufen")
+    end
+    -- Nur der Rechner, der sich angemeldet hat
+    if t.ip ~= clientIp or tostring(t.computerId) ~= tostring(req.computerId) then
+      return proto.errResp(id, "ERR_AUTH", "Erneuerung nur vom angemeldeten Rechner")
+    end
+    if not krypto.constEq(krypto.hmacSha256(t.renewSecret, proto.renewNachricht(req.challenge)), req.proof) then
+      return proto.errResp(id, "ERR_AUTH", "Nachweis ungueltig")
+    end
+    -- Smartcard-Sitzung: die Karte muss noch zum Konto gehoeren und frei sein
+    if t.authMode == "smartcard" then
+      local sc = u.smartcard
+      if not sc or sc.pub ~= t.cardPub or not sc.enabled then
+        return proto.errResp(id, "ERR_LOCKED", "Smartcard gesperrt oder widerrufen")
+      end
+    end
+    -- Hoechstdauer: hoechstens bis loginAt + maxSitzungStunden verlaengern
+    local grenze = sitzungsGrenze(t.loginAt)
+    if grenze and t.expiresAt >= grenze then
+      return proto.errResp(id, "ERR_AUTH", "Hoechstdauer der Sitzung erreicht - bitte neu anmelden")
+    end
+    local neu = nowMs() + (cfg.tokenTtl or 3600) * 1000
+    if grenze and neu > grenze then neu = grenze end
+    t.expiresAt = neu
+    t.groups = u.groups
+    return proto.okResp(id, {
+      expiresAt = t.expiresAt,
+      sitzungBis = grenze,
+      user = sichererUser(u),
+      gpo = effektiveGpo(u, t.computerId),
+    })
 
   elseif op == "gpo_get" then
     local t, u = validiereToken(req.token)
@@ -458,6 +547,15 @@ local function verarbeite(req, clientIp)
       end
       db.groups[gName].members[#db.groups[gName].members + 1] = uid
     end
+    -- Deaktiviertes Konto: laufende Sitzungen enden (keine Erneuerung, auch
+    -- nicht, wenn das Konto spaeter wieder aktiviert wird). Neues Passwort
+    -- bzw. neuer Dienstschluessel: ebenso, nur die Sitzung, mit der ein
+    -- Benutzer sein eigenes Passwort aendert, bleibt.
+    if db.users[uid].disabled then
+      verwirfTokens(uid)
+    elseif alt and (alt.passHash ~= passHash or alt.salt ~= salt) then
+      verwirfTokens(uid, req.token)
+    end
     speichereDb()
     return proto.okResp(id, { user = sichererUser(db.users[uid]) })
 
@@ -475,9 +573,7 @@ local function verarbeite(req, clientIp)
       end
       grp.members = neu
     end
-    for k, tok in pairs(tokens) do
-      if tok.uid == uid then tokens[k] = nil end
-    end
+    verwirfTokens(uid)
     speichereDb()
     return proto.okResp(id)
 
@@ -538,7 +634,11 @@ local function verarbeite(req, clientIp)
   elseif op == "gpo_set" then
     if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
     local pol = req.policy
-    if type(pol) ~= "table" or type(pol.id) ~= "string" then
+    -- Grob pruefen: eine kaputte GPO wuerde sonst jede Anmeldung scheitern lassen
+    if type(pol) ~= "table" or type(pol.id) ~= "string" or not pol.id:match("^[%w_%-]+$")
+      or (pol.target ~= nil and type(pol.target) ~= "string")
+      or (pol.priority ~= nil and type(pol.priority) ~= "number")
+      or (pol.settings ~= nil and type(pol.settings) ~= "table") then
       return proto.errResp(id, "ERR_BAD_REQUEST", "Ungueltige Policy")
     end
     local ersetzt = false
@@ -548,6 +648,21 @@ local function verarbeite(req, clientIp)
     if not ersetzt then db.gpos[#db.gpos + 1] = pol end
     speichereDb()
     return proto.okResp(id)
+
+  elseif op == "gpo_delete" then
+    if not istAdmin(caller) then return proto.errResp(id, "ERR_FORBIDDEN", "Nur Domain Admins") end
+    local gid = type(req.gpoId) == "string" and req.gpoId or ""
+    if gid == "default_domain" then
+      return proto.errResp(id, "ERR_BAD_REQUEST", "Die Default Domain Policy bleibt (Werte mit gpo_set aendern)")
+    end
+    for i, g in ipairs(db.gpos) do
+      if g.id == gid then
+        table.remove(db.gpos, i)
+        speichereDb()
+        return proto.okResp(id)
+      end
+    end
+    return proto.errResp(id, "ERR_NOT_FOUND", "GPO unbekannt")
   end
 
   return proto.errResp(id, "ERR_BAD_REQUEST", "Unbekannte Operation: " .. tostring(op))
@@ -556,10 +671,12 @@ end
 -- ================= Server-Start =================
 local function bediene(sock)
   local clientIp = sock:partner()
+  -- TLS-Sockets melden sich mit verschluesselt(); rohe TCP-Sockets nicht
+  local verschluesselt = type(sock.verschluesselt) == "function" and sock:verschluesselt() == true
   while sock:offen() do
     local req, err = proto.recvMsg(sock, 30)
     if not req then break end
-    local ok, resp = pcall(verarbeite, req, clientIp)
+    local ok, resp = pcall(verarbeite, req, clientIp, verschluesselt)
     if not ok then
       resp = proto.errResp(req.id, "ERR_INTERNAL", tostring(resp))
     end
@@ -573,14 +690,26 @@ ip.starte(function()
   if not krypto.beschleuniger() then
     printError("Kein Cryptographic Accelerator: Smartcard-Login nicht moeglich.")
   end
-  local okA, fA = ip.dnsEintragen(cfg.host)
-  local okSrv, fSrv = ip.dnsEintragen("_ldap._tcp." .. cfg.domain, "SRV", {
-    prio = 10, weight = 10, port = cfg.port, target = cfg.host
-  })
-  if okA and okSrv then
-    print("DNS: " .. cfg.host .. " + _ldap._tcp." .. cfg.domain)
-  else
-    printError("DNS-Hinweis: " .. tostring(fA or fSrv))
+  -- Im DNS eintragen. Startet der DNS-Server spaeter als der DC (Neustart
+  -- des Servers, Chunk laedt spaeter), im Hintergrund weiter versuchen,
+  -- bis es klappt - sonst findet kein Client den DC.
+  local function dnsEintragen()
+    local okA, fA = ip.dnsEintragen(cfg.host)
+    local okSrv, fSrv = ip.dnsEintragen("_ldap._tcp." .. cfg.domain, "SRV", {
+      prio = 10, weight = 10, port = cfg.port, target = cfg.host
+    })
+    if okA and okSrv then
+      print("DNS: " .. cfg.host .. " + _ldap._tcp." .. cfg.domain)
+      return true
+    end
+    return false, fA or fSrv
+  end
+  local dnsOk, dnsFehler = dnsEintragen()
+  if not dnsOk then
+    printError("DNS-Hinweis: " .. tostring(dnsFehler) .. " - neuer Versuch alle 5 s")
+    ip.prozess(function()
+      repeat os.sleep(5) until dnsEintragen()
+    end, "ad-dns")
   end
 
   ip.prozess(function()
@@ -592,6 +721,9 @@ ip.starte(function()
 
   local lauscher = proto.lausche(ip, cfg.port)
   print(lauscher.tls and "TLS aktiv (verschluesselt)." or "WARNUNG: ohne TLS - Verkehr ist abhoerbar (tls_ca ausstellen).")
+  if not lauscher.tls and cfg.erneuerungOhneTls ~= true then
+    print("Ohne TLS keine Token-Erneuerung: Sitzungen enden nach tokenTtl.")
+  end
   print("Bereit (Strg+T beendet).")
   while true do
     local s = lauscher:annehmen()

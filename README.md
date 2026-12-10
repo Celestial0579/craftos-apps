@@ -20,12 +20,22 @@ schaltet das ab).
 
 | Befehl | Wirkung |
 |---|---|
-| `update liste` | alle Pakete, `[x]` = installiert |
+| `update liste` | Pakete ansehen und an-/abwählen, `[x]` = installiert |
+| `update liste text` | Pakete nur auflisten, ohne Eingabe (für Skripte) |
 | `update installiere holz bergbau` | Pakete dazunehmen |
 | `update entferne holz` | Paket entfernen |
 | `update installiere alles` | alles |
 | `update test` | nur anzeigen, was sich ändern würde |
 | `update aufraeumen` | alte Kopien im Hauptverzeichnis löschen |
+| `update quelle [auto\|github\|spiegel [name]]` | woher laden (Standard `auto`: erst Git-Spiegel, dann GitHub) |
+| `update version [commit\|aktuell]` | Versionen auf dem Git-Spiegel, alten Stand festhalten, zurück zum neuesten |
+
+Die Auswahl beim ersten Start und bei `update liste` ist eine Liste zum
+Ankreuzen. Blättern geht mit Pfeiltasten, Bild auf/ab, Pos1/Ende oder dem
+Mausrad. Leertaste oder Klick schaltet ein Paket um, `A` wählt alle bzw.
+keine, Enter übernimmt. `install holz`, `update installiere`, `update entferne`
+und `update test` fragen nie: Auf einem neuen Gerät beginnen sie mit einer
+leeren Auswahl, `install` und `installiere` nehmen nur die genannten Pakete.
 
 Kurzform für neue Geräte: `wget …/install.lua install`, dann
 `install holz` (holt den Updater und installiert das Paket).
@@ -34,8 +44,14 @@ Die Pakete stehen in `pakete.lua`. **Jede neue `.lua`-Datei muss dort in
 einem Paket eingetragen werden**, sonst liefert der Updater sie nicht aus
 (`update test` zeigt fehlende Einträge).
 
-Ohne HTTP (manche Server schalten es ab): die `.lua`-Dateien einfach ins
-Fenster der Turtle bzw. des Computers ziehen.
+**Git-Spiegel:** Ohne Anmeldung erlaubt GitHub nur 60 Abfragen pro Stunde –
+für alle Computer eines Servers zusammen. Ein Computer mit `gitspiegel`
+holt den Stand einmal je Takt und verteilt ihn im eigenen Netz (`git.mc`).
+`update` fragt dort zuerst, verschlüsselt (braucht `/etc/tls_ca.pub`), und
+braucht dann selbst kein HTTP. Einrichten: [HowTo: Dienste](https://github.com/Celestial0579/craftos-apps/wiki/HowTo-Dienste).
+
+Ganz ohne HTTP und Netz: die Dateien einfach ins Fenster der Turtle bzw.
+des Computers ziehen.
 
 ## Programme
 
@@ -48,8 +64,12 @@ Fenster der Turtle bzw. des Computers ziehen.
 | `monsterabwehr.lua` | Melee Turtle | `monsterabwehr [radius]` |
 | `spielerabwehr.lua` | Melee Turtle | `spielerabwehr <radius> <erlaubt1> [...]` |
 | `bodyguard.lua` | Melee Turtle | `bodyguard <besitzer> [abstand] [schutzradius]` |
+| `fackeln.lua` | jede Turtle (optional Geo Scanner, Environment Detector) | `fackeln flaeche <breite> <laenge>`, `fackeln hoehle <radius>` |
 | `office.lua` | Computer | `office` |
 | `desktop.lua` | Erweiterter Computer | `desktop`, `desktop monitor` |
+| `energie.lua` | Computer | `energie` – Energie-Monitor: Speicher, Energy Detector, Energy Meter |
+| `lager.lua` | Computer | `lager` – Lager-Terminal für ME/RS Bridge: suchen, auslagern, herstellen |
+| `mobil.lua` | Pocket-Computer (Funk-/Endermodem) | `mobil` – Funknetz mit Roaming, Anmeldung, Dateien, KI; nur mit TLS (`/etc/tls_ca.pub`) |
 
 `desktop.lua` ist eine Fensteroberfläche mit Maus: Fenster verschieben,
 Größe ändern, minimieren/maximieren, Taskleiste mit Uhr, Startmenü (Klick
@@ -59,6 +79,13 @@ im Hauptverzeichnis liegen.
 
 `kampf.lua` ist die gemeinsame Bibliothek der Melee-Programme und muss
 im selben Ordner liegen.
+
+`fackeln.lua` leuchtet ein Gebiet nach Lichtlevel aus: Die Turtle erkundet
+es, rechnet das Blocklicht aus (mit Environment Detector misst sie es auch)
+und setzt möglichst wenige Fackeln oder Laternen an die dunklen Stellen.
+Sie baut nie etwas ab, braucht kein GPS und richtet ihren Autostart selbst
+ein. `fackeln_kern.lua` (Rechenkern) muss im selben Ordner liegen. Aufbau,
+Optionen und Grenzen: [docs/fackeln.md](docs/fackeln.md).
 
 ## Internet
 
@@ -74,6 +101,7 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | DHCP / DNS | Adressvergabe, Namensauflösung (A, CNAME, MX, SRV, TXT) |
 | CTTP (TCP 80) | Web: Seitenformat ccml mit Links, Farben, Formularen, Server-Skripten |
 | SMTP (25) / POP3 (110) | Mail, auch zwischen verschiedenen Domains |
+| TLS (`tls.lua`) | Verschlüsselung mit eigener CA und Sperrliste: CTTPS (443), SMTPS (465), POP3S (995), Enterprise-Dienste |
 
 | Programm | Aufgabe | Aufruf |
 |---|---|---|
@@ -86,13 +114,25 @@ Ein eigenes kleines Internet aus Computern und Modems:
 | `browser.lua` | Webbrowser | `browser [adresse]` |
 | `mailserver.lua` | Mail für eine Domain | `mailserver <domain> [offen\|zu]` |
 | `mail.lua` | Mailprogramm | `mail` |
+| `gitspiegel.lua` | Stand der Apps von GitHub im Netz verteilen (Versionen, Browserseiten) | `gitspiegel [name]` |
+| `zugangspunkt.lua` | Funk-Zugangspunkt für Pocket-Computer (Kabel- + Funk-/Endermodem), reicht nur TLS weiter | `zugangspunkt [name]` |
+| `tlsfilter.lua` | Über Funk nur TLS, DNS, DHCP, ARP und ping (Pocket und Zugangspunkt) | `require("tlsfilter")` |
 | `netzassistent.lua` | Rolle wählen (Benutzer, DNS, DHCP, Web, Mail, Router), Konfiguration + Autostart schreiben, Verbindung testen | `netzassistent` |
+| `radio.lua`, `radio_kern.lua` | Radio: Sender, Empfänger (zeitgleich auf allen Lautsprechern), Durchsagen mit Gong | `radio einrichten`, `radio sender`, `radio empfaenger`, `radio durchsage <text>` |
 
 Am einfachsten richtet man jeden Computer mit `netzassistent` ein: er
 schreibt `/etc/netz.cfg` und trägt Server in `/startup/50_netz.lua` ein,
 damit sie nach jedem Neustart wieder laufen.
 
 Pro Computer immer nur ein Netzwerkprogramm gleichzeitig.
+
+### Radio
+
+`radio` verteilt Musik (DFPWM, von der Radio-Brücke per WebSocket, aus
+einer Datei oder als Testton) per Rundsendung an alle Empfänger; alle
+Lautsprecher spielen im selben Takt, Monitore zeigen Titel und
+Durchsagen. Einrichtung, Protokoll und die nötige Server-Freigabe für die
+Brücke: [docs/radio.md](docs/radio.md).
 
 ### Internet aus mehreren Basen
 
@@ -300,15 +340,23 @@ Schnittstellen stehen in [PROTOCOL.md](PROTOCOL.md).
 
 Die Integrationstests starten mehrere Computer in
 [CraftOS-PC](https://www.craftos-pc.cc/) (DNS, Domain Controller, SMB,
-AI-Gateway, Clients) und prüfen Login, Smartcard, Netzlaufwerke und Desktop.
-NFC Reader und Cryptographic Accelerator gibt es in CraftOS-PC nicht – die
-Tests nutzen Attrappen (`tests/lib/mock_cp.lua`). Das echte Verhalten der
-Mod muss einmal im Spiel geprüft werden.
+AI-Gateway, Web, Mail, Git-Spiegel, Clients) und prüfen Routing, Login,
+Smartcard, Netzlaufwerke, Desktop, TLS und den Updater. NFC Reader und
+Cryptographic Accelerator gibt es in CraftOS-PC nicht – die Tests nutzen
+Attrappen (`tests/lib/mock_cp.lua`), ebenso für GitHub
+(`tests/lib/githubmock.lua`, die Tests brauchen kein Internet). Das echte
+Verhalten im Spiel muss einmal dort geprüft werden.
 
 ```
 python tests/run.py --craftos "C:\Pfad\zu\CraftOS-PC_console.exe"
-python tests/run.py enterprise          # einzelnes Szenario (syntax, enterprise, desktop)
+python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb, tlsdienste, gitspiegel, mobile, radio)
+python tests/run.py gitspiegel          # einzelnes Szenario
 ```
+
+Das Szenario `radio` ersetzt Lautsprecher und Radio-Brücke durch
+Attrappen (`tests/lib/mock_radio.lua`): ein Sender, zwei Empfänger mit drei
+Lautsprechern und ein Pult prüfen Gleichlauf, Lücken, Durchsagen,
+Neuverbindung und kaputte Pakete.
 
 Die Tests laufen auch automatisch bei jedem Push (GitHub Actions).
 

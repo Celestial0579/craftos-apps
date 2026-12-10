@@ -12,9 +12,21 @@
 -- Mails an fremde Domains stellt er selbst dem Mailserver der Domain zu
 -- (per DNS gefunden). Absender fremder Domains werden geprueft: die Mail
 -- muss von der IP kommen, auf die der Domainname im DNS zeigt.
+--
+-- Verschluesselung: Mit TLS-Zertifikat (/etc/tls_server.key, ausgestellt fuer
+-- mail.<domain> und <domain>) zusaetzlich
+--   SMTPS TCP 465  wie SMTP, aber ueber TLS
+--   POP3S TCP 995  wie POP3, aber ueber TLS
+-- Das Mailprogramm nimmt dann automatisch die verschluesselten Ports. Beim
+-- Zustellen an fremde Server versucht er zuerst SMTPS (Zertifikat muss zum
+-- MX-Namen passen) und nimmt Klartext nur, wenn der andere Server kein TLS
+-- anbietet und noch nie TLS hatte.
 
 local ip = require("ipstack")
+local okTls, tls = pcall(require, "tls")
+if not okTls then tls = nil end
 local args = { ... }
+local SMTPS, POP3S = 465, 995
 
 local ORDNER = "/mail"
 local MAX_GROESSE, MAX_MAILS = 20000, 300
@@ -99,23 +111,30 @@ local function smtpSchritt(s, befehl, erwartet)
   return true
 end
 
+-- Ziele fuer eine Domain: { ziel = IP oder Name, name = Name fuers Zertifikat }
 local function zieleFuerDomain(d)
   local mx = ip.aufloesen(d, "MX")
   local liste = {}
   if type(mx) == "table" and #mx > 0 then
     for _, e in ipairs(mx) do
-      if e.ip or e.host then liste[#liste + 1] = e.ip or e.host end
+      if e.ip or e.host then liste[#liste + 1] = { ziel = e.ip or e.host, name = e.host or e.ip } end
     end
   end
-  if #liste == 0 then liste[1] = d end
+  if #liste == 0 then liste[1] = { ziel = d, name = d } end
   return liste
 end
 
 local function zustellen(von, an, text)
   local _, ziel = adresse(an)
-  local s, fehler
+  local s, fehler, info
   for _, h in ipairs(zieleFuerDomain(ziel)) do
-    s, fehler = ip.tcpVerbinde(h, 25, 10)
+    if tls then
+      s, info = tls.verbindeAuto(ip, h.ziel, 25, SMTPS, 10, { host = h.name })
+      if not s then fehler = info end
+    else
+      s, fehler = ip.tcpVerbinde(h.ziel, 25, 10)
+      info = { tls = false }
+    end
     if s then break end
   end
   if not s then return false, fehler end
@@ -125,25 +144,27 @@ local function zustellen(von, an, text)
   if ok then ok, f = smtpSchritt(s, "RCPT TO:<" .. an .. ">", "2") end
   if ok then ok, f = smtpSchritt(s, "DATA", "3") end
   if ok then
+    local zeilen = {}
     for z in (text .. "\n"):gmatch("([^\n]*)\n") do
       if z:sub(1, 1) == "." then z = "." .. z end
-      s:senden(z .. "\n")
+      zeilen[#zeilen + 1] = z
     end
+    s:senden(table.concat(zeilen, "\n") .. "\n")
     ok, f = smtpSchritt(s, ".", "2")
   end
   s:senden("QUIT\n")
   s:leeren(5)
   s:schliessen()
-  return ok, f
+  return ok, f, info and info.tls
 end
 
 local function zustellerLoop()
   while true do
     local auftrag = table.remove(warteschlange, 1)
     if auftrag then
-      local ok, fehler = zustellen(auftrag.von, auftrag.an, auftrag.text)
+      local ok, fehler, mitTls = zustellen(auftrag.von, auftrag.an, auftrag.text)
       if ok then
-        print(os.date("%H:%M") .. "  zugestellt an " .. auftrag.an)
+        print(os.date("%H:%M") .. "  zugestellt an " .. auftrag.an .. (mitTls and " (TLS)" or ""))
       else
         auftrag.versuche = (auftrag.versuche or 0) + 1
         if auftrag.versuche < 5 then
@@ -272,12 +293,15 @@ end
 
 local function pop3(s)
   local function sag(t) s:senden(t .. "\n") end
+  -- in einem Stueck senden (ueber TLS wird jedes senden ein eigener Datensatz)
   local function mehrzeilig(text)
+    local zeilen = {}
     for z in (text .. "\n"):gmatch("([^\n]*)\n") do
       if z:sub(1, 1) == "." then z = "." .. z end
-      sag(z)
+      zeilen[#zeilen + 1] = z
     end
-    sag(".")
+    zeilen[#zeilen + 1] = "."
+    sag(table.concat(zeilen, "\n"))
   end
   local nutzer, angemeldet = nil, nil
   sag("+OK " .. domain .. " POP3 bereit")
@@ -319,9 +343,10 @@ local function pop3(s)
         for _, m in ipairs(pf.mails) do summe = summe + #m.text end
         sag("+OK " .. #pf.mails .. " " .. summe)
       elseif befehl == "LIST" then
-        sag("+OK " .. #pf.mails .. " Mails")
-        for _, m in ipairs(pf.mails) do sag(m.id .. " " .. #m.text) end
-        sag(".")
+        local zeilen = { "+OK " .. #pf.mails .. " Mails" }
+        for _, m in ipairs(pf.mails) do zeilen[#zeilen + 1] = m.id .. " " .. #m.text end
+        zeilen[#zeilen + 1] = "."
+        sag(table.concat(zeilen, "\n"))
       elseif befehl == "TOP" or befehl == "RETR" then
         local m = finde(rest:match("^(%d+)"))
         if not m then sag("-ERR Keine solche Mail")
@@ -351,15 +376,49 @@ ip.starte(function()
   print("Mailserver " .. domain .. " auf " .. tostring(ip.meineIp())
     .. (offen and " (Anmeldung offen)" or " (Anmeldung zu)") .. " - Strg+T beendet")
   local mailHost = "mail." .. domain
-  local okHost, fHost = ip.dnsEintragen(mailHost)
-  local okMx, fMx = ip.dnsEintragen(domain, "MX", { pref = 10, host = mailHost })
-  ip.dnsEintragen(domain) -- optionaler A-Fallback, falls nicht von Webserver belegt
-  if okHost and okMx then
-    print("Im DNS eingetragen: " .. domain .. " MX 10 -> " .. mailHost)
-  else
-    printError("DNS: " .. tostring(fHost or fMx))
+  -- Im DNS eintragen; startet der DNS-Server spaeter, im Hintergrund
+  -- weiter versuchen, bis es klappt
+  local function dnsEintragen(meldeFehler)
+    local okHost, fHost = ip.dnsEintragen(mailHost)
+    local okMx, fMx = ip.dnsEintragen(domain, "MX", { pref = 10, host = mailHost })
+    ip.dnsEintragen(domain) -- optionaler A-Fallback, falls nicht von Webserver belegt
+    if okHost and okMx then
+      print("Im DNS eingetragen: " .. domain .. " MX 10 -> " .. mailHost)
+      return true
+    end
+    if meldeFehler then printError("DNS: " .. tostring(fHost or fMx) .. " - neuer Versuch alle 5 s") end
+  end
+  if not dnsEintragen(true) then
+    ip.prozess(function() repeat os.sleep(5) until dnsEintragen() end, "mail-dns")
   end
   ip.prozess(zustellerLoop, "zusteller")
+  -- Verschluesselte Ports, wenn ein Zertifikat da ist (Handshake im Prozess
+  -- der Verbindung, damit der Lauscher nicht wartet)
+  if tls and fs.exists(tls.SERVER_KEY) then
+    local laeufe = 0
+    for _, d in ipairs({ { SMTPS, smtp, "smtps" }, { POP3S, pop3, "pop3s" } }) do
+      local l, err = tls.lausche(ip, d[1])
+      if l then
+        laeufe = laeufe + 1
+        if laeufe == 1 and l.warnung then printError(l.warnung) end
+        ip.prozess(function()
+          while true do
+            local s = l:annehmenRoh()
+            if s then ip.prozess(function()
+              local t = tls.annehmen(s, l.schluessel)
+              if t then d[2](t) end
+            end, d[3]) end
+          end
+        end, d[3] .. "-lauscher")
+      else
+        printError("TLS: " .. tostring(err))
+      end
+    end
+    if laeufe == 2 then print("TLS aktiv: SMTPS " .. SMTPS .. ", POP3S " .. POP3S .. ".") end
+  else
+    print("Ohne TLS - fuer SMTPS/POP3S: tls_ca ausstellen ... " .. mailHost .. " " .. domain
+      .. ", als " .. "/etc/tls_server.key ablegen.")
+  end
   local l25, l110 = ip.tcpLausche(25), ip.tcpLausche(110)
   ip.prozess(function()
     while true do

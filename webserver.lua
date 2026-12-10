@@ -2,6 +2,10 @@
 --
 --   webserver <name> [port]      z. B.  webserver shop.mc
 --
+-- Mit TLS-Zertifikat (/etc/tls_server.key, siehe tls_ca) zusaetzlich
+-- verschluesselt als CTTPS auf Port 443. Browser mit /etc/tls_ca.pub nehmen
+-- dann automatisch die verschluesselte Verbindung.
+--
 -- Liefert Dateien aus /www:
 --   .ccml  Seiten im Seitenformat (siehe /www/hilfe.ccml)
 --   .txt   reiner Text
@@ -12,6 +16,7 @@
 -- Der Name wird beim DNS-Server eingetragen.
 
 local ip = require("ipstack")
+local cttp = require("cttp")
 local args = { ... }
 
 local WWW, DATEN = "/www", "/www_daten"
@@ -94,19 +99,6 @@ end
 if not fs.exists(DATEN) then fs.makeDir(DATEN) end
 
 -- ================= Hilfen =================
-local function dekodiere(s)
-  s = s:gsub("+", " ")
-  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
-end
-
-local function felderAus(text, felder)
-  for paar in (text or ""):gmatch("[^&]+") do
-    local k, v = paar:match("^([^=]*)=?(.*)$")
-    if k and k ~= "" then felder[dekodiere(k)] = dekodiere(v) end
-  end
-  return felder
-end
-
 -- Steuerzeichen des Seitenformats aus Benutzereingaben entfernen
 local function sicher(t)
   t = tostring(t or ""):gsub("[%[%]{}]", ""):gsub("\n", " ")
@@ -161,53 +153,28 @@ local function skript(datei, anfrage)
   return 200, "ccml", tostring(erg or "")
 end
 
-local TEXTE = { [200] = "OK", [404] = "Nicht gefunden", [405] = "Nicht erlaubt", [500] = "Serverfehler" }
-
-local function antwort(methode, pfad, felder, absender)
-  local nurPfad, abfrage = pfad:match("^([^%?]*)%??(.*)$")
-  felderAus(abfrage, felder)
-  local datei = dateiFuer(nurPfad)
+local function antwort(a)
+  local datei = dateiFuer(a.nurPfad)
   if not datei then
-    return 404, "ccml", "@titel Nicht gefunden\n# 404\nDie Seite " .. sicher(nurPfad)
+    return 404, "ccml", "@titel Nicht gefunden\n# 404\nDie Seite " .. sicher(a.nurPfad)
       .. " gibt es hier nicht.\n\n[Zur Startseite](/)"
   end
   if datei:sub(-4) == ".lua" then
-    return skript(datei, { methode = methode, pfad = nurPfad, felder = felder, absender = absender })
+    return skript(datei, { methode = a.methode, pfad = a.nurPfad, felder = a.felder, absender = a.absender,
+                           verschluesselt = a.tls })
   end
-  if methode ~= "GET" then return 405, "text", "Nur GET erlaubt." end
+  if a.methode ~= "GET" then return 405, "text", "Nur GET erlaubt." end
   local f = fs.open(datei, "r"); local inhalt = f.readAll() or ""; f.close()
   return 200, (datei:sub(-5) == ".ccml") and "ccml" or "text", inhalt
 end
 
-local function bediene(s)
-  local von = s:partner()
-  local erste = s:zeile(10)
-  if not erste then s:schliessen(); return end
-  local methode, pfad = erste:match("^(%u+)%s+(%S+)")
-  local laenge = 0
-  while true do
-    local z = s:zeile(10)
-    if not z or z == "" then break end
-    local k, v = z:match("^([^:]+):%s*(.*)$")
-    if k and k:lower() == "laenge" then laenge = tonumber(v) or 0 end
-  end
-  local body = laenge > 0 and s:lese(math.min(laenge, 20000), 15) or ""
-  local status, typ, inhalt
-  if not methode then
-    status, typ, inhalt = 400, "text", "Ungueltige Anfrage."
-  else
-    status, typ, inhalt = antwort(methode, pfad, felderAus(body, {}), von)
-  end
-  s:senden("CTTP/1.0 " .. status .. " " .. (TEXTE[status] or "") .. "\nInhalt-Typ: " .. typ
-    .. "\nLaenge: " .. #inhalt .. "\n\n" .. inhalt)
-  s:leeren(15)
-  s:schliessen()
-  print(os.date("%H:%M:%S") .. " " .. von .. " " .. tostring(methode) .. " " .. tostring(pfad) .. " " .. status)
+local function log(von, methode, pfad, status, mitTls)
+  print(os.date("%H:%M:%S") .. " " .. tostring(von) .. (mitTls and " [TLS] " or " ")
+    .. tostring(methode) .. " " .. tostring(pfad) .. " " .. tostring(status))
 end
 
 ip.starte(function()
   if ip.cfg.dhcp and not ip.meineIp() then printError("Keine IP-Adresse."); return end
-  print("Webserver " .. name .. " auf " .. ip.meineIp() .. ":" .. port .. " (Strg+T beendet)")
   ip.prozess(function()
     local ok, fehler
     for _ = 1, 30 do          -- bis zu 60 s wiederholen
@@ -217,9 +184,15 @@ ip.starte(function()
     end
     printError("DNS: " .. tostring(fehler))
   end, "dns-reg")
-  local l = ip.tcpLausche(port)
-  while true do
-    local s = l:annehmen()
-    if s then ip.prozess(function() bediene(s) end, "cttp") end
+  local info = cttp.server(ip, antwort, { port = port, log = log })
+  print("Webserver " .. name .. " auf " .. ip.meineIp() .. ":" .. port
+    .. (info.tls and (", verschluesselt auf " .. info.tls) or "") .. " (Strg+T beendet)")
+  if info.tls then
+    print("TLS aktiv (cttps://" .. name .. "/).")
+  else
+    print("Ohne TLS - fuer CTTPS: tls_ca ausstellen ... " .. name .. ", als /etc/tls_server.key ablegen.")
   end
+  if info.warnung then printError(info.warnung) end
+  if info.fehler then printError("TLS: " .. info.fehler) end
+  while true do os.pullEvent("webserver_ende") end
 end)

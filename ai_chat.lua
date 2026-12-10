@@ -16,7 +16,11 @@ local ai = require("ai_client")
 ip.starte(function()
   if not ad.isLoggedIn() then
     if fs.exists("/etc/ad_machine.key") then
-      ad.loginService("/etc/ad_machine.key")
+      local ok, err = ad.loginService("/etc/ad_machine.key")
+      if not ok then
+        printError("Anmeldung mit /etc/ad_machine.key fehlgeschlagen: " .. tostring(err))
+        return
+      end
     else
       write("AD-Benutzer: ")
       local u = read()
@@ -30,7 +34,9 @@ ip.starte(function()
   term.setBackgroundColor(colors.black)
   term.clear()
   term.setCursorPos(1, 1)
-  print("=== Enterprise AI-Chat (" .. ad.getSession().user.uid .. ") ===")
+  local sitzung = ad.getSession()
+  if not sitzung then printError("Nicht angemeldet."); return end
+  print("=== Enterprise AI-Chat (" .. sitzung.user.uid .. ") ===")
   print("Befehle: /log <pfad>, /clear, /quit")
   print("")
 
