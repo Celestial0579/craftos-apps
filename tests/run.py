@@ -171,8 +171,21 @@ def bereite_vor(daten, rechner):
 def finde_craftos(wunsch):
     for kandidat in (wunsch, os.environ.get("CRAFTOS_PC"), shutil.which("craftos")):
         if kandidat and Path(kandidat).exists():
-            return kandidat
+            return nur_konsole(kandidat)
     sys.exit("CraftOS-PC nicht gefunden (--craftos oder CRAFTOS_PC setzen)")
+
+
+def nur_konsole(pfad):
+    # Unter Windows oeffnet CraftOS-PC.exe (die Fenster-Version) bei
+    # --headless ein Fehlerfenster auf dem Desktop. Nur die Konsolen-Version
+    # benutzen; liegt sie daneben, sie nehmen, sonst abbrechen.
+    p = Path(pfad)
+    if p.name.lower() == "craftos-pc.exe":
+        konsole = p.with_name("CraftOS-PC_console.exe")
+        if konsole.exists():
+            return str(konsole)
+        sys.exit("%s ist die Fenster-Version; bitte CraftOS-PC_console.exe angeben" % pfad)
+    return pfad
 
 
 def lauf(name, craftos, timeout, behalten):
