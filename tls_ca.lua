@@ -10,6 +10,13 @@
 --   tls_ca sperrliste [datei]           - Sperrliste anzeigen bzw. nach <datei> kopieren
 --   tls_ca zeigen                       - oeffentlichen CA-Schluessel anzeigen
 --
+-- Ohne CA (Vertrauen beim ersten Kontakt, TOFU - siehe tls.lua):
+--   tls_ca selbst <datei> <name..>      - Server-Schluessel mit selbst unter-
+--                                         schriebenem Zertifikat (10 Jahre)
+--   tls_ca tofu                         - gemerkte Server-Schluessel (Fingerabdruck)
+--   tls_ca vergessen <name>             - gemerkten Schluessel loeschen (nur wenn
+--                                         der Server wirklich neu eingerichtet ist)
+--
 -- Verteilen:
 --   /etc/tls_ca.pub (oeffentlich) auf ALLE Computer kopieren (Diskette).
 --   Die erzeugte Server-Datei als /etc/tls_server.key auf den jeweiligen Server.
@@ -206,10 +213,34 @@ elseif cmd == "sperrliste" then
     tls.schreibe(args[2], textutils.serialize(l))
     print("Kopie in " .. args[2])
   end
+elseif cmd == "selbst" and args[2] and args[3] then
+  local namen = {}
+  for i = 3, #args do namen[#namen + 1] = args[i]:lower() end
+  local sk, z = tls.selbstAusstellen(namen, 3650)
+  schreibe(args[2], textutils.serialize({ sk = tls.hex(sk), zert = z }))
+  print("Selbst unterschrieben fuer " .. table.concat(namen, ", ") .. " (10 Jahre) in " .. args[2])
+  print("Fingerabdruck: " .. tls.fingerabdruck(z.pub))
+  print("Auf dem Server als " .. tls.SERVER_KEY .. " ablegen. Clients ohne CA merken sich")
+  print("den Schluessel beim ersten Kontakt (Fingerabdruck dort vergleichen).")
+elseif cmd == "tofu" then
+  local t = tls.tofuListe()
+  local namen = {}
+  for n in pairs(t) do namen[#namen + 1] = n end
+  table.sort(namen)
+  if tls.caPub() then print("CA vorhanden: TOFU ist aus, es gilt nur die CA.") end
+  if #namen == 0 then print("Keine gemerkten Schluessel (" .. tls.TOFU .. ").") end
+  for _, n in ipairs(namen) do print(n .. "  " .. tls.fingerabdruck(t[n])) end
+elseif cmd == "vergessen" and args[2] then
+  if tls.tofuVergessen(args[2]) then
+    print("Schluessel von " .. args[2]:lower() .. " vergessen. Beim naechsten Kontakt wird neu gemerkt.")
+  else
+    printError("Kein gemerkter Schluessel fuer " .. args[2])
+  end
 elseif cmd == "zeigen" then
   local _, pk = ladeCa()
   print(pk and tls.hex(pk) or (tls.lies(tls.CA_PUB) or "Keine CA."))
 else
   print("tls_ca init | ausstellen <datei> <name..> | liste")
   print("       sperren <nr|name|datei> [grund] | sperrliste [datei] | zeigen")
+  print("       selbst <datei> <name..> | tofu | vergessen <name>")
 end

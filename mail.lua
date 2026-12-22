@@ -337,8 +337,8 @@ local function posteingang()
     local titel = konto.adresse .. (liste and (" - " .. #liste .. " Mails") or (" - " .. tostring(fehler)))
     if verschluesselt then
       titel = titel .. " [TLS]"
-    elseif verschluesselt == false and tls and tls.caPub() then
-      titel = titel .. " [offen]"      -- CA da, aber Server ohne TLS
+    elseif verschluesselt == false and tls then
+      titel = titel .. " [offen]"      -- TLS moeglich (CA oder TOFU), aber Server ohne TLS
     end
     local n, w = ui.auswahl(titel, eintraege, "Enter lesen  N neu  R neu laden  G gesendet  K Konto  B Ende",
       { n = "neu", r = "laden", g = "gesendet", k = "konto", b = "ende" }, wahl)

@@ -388,15 +388,16 @@ Handshake-Zeilen werden nur eingelesen, wenn sie höchstens 128 KiB lang sind un
 ### 8.3 Verbindungsregeln für Web und Mail (`tls.verbindeAuto`)
 | `opt.modus` | Verhalten |
 |---|---|
-| `auto` (Standard) | ohne `/etc/tls_ca.pub`: Klartext. Sonst TLS auf dem TLS-Port. Klartext nur, wenn der TLS-Port gar nicht antwortet (TCP-Fehler) **und** der Name nicht in `/etc/tls_bekannt` steht |
-| `tls` | nur TLS |
+| `auto` (Standard) | TLS auf dem TLS-Port, mit CA gegen die CA, ohne CA per TOFU (8.7). Klartext nur, wenn der TLS-Port gar nicht antwortet (TCP-Fehler) **und** der Name nicht in `/etc/tls_bekannt` steht |
+| `tls` | nur TLS (ohne CA per TOFU) |
 | `klar` | nur Klartext |
 
 - Zertifikatsfehler beenden den Versuch immer (kein Rückfall).
 - Nach jedem erfolgreichen Handshake steht der Name in `/etc/tls_bekannt` (wie HSTS). Eingetragen
   werden nur Namen und Adressen aus `A-Z a-z 0-9 . - _` (höchstens 253 Zeichen), damit ein Name mit
   Zeilenumbruch keine weiteren Einträge in die Datei schreibt.
-- Rückgabe: `sock, { tls, zert, port, rueckfall }` oder `nil, fehler, art` (`ca`, `tcp`, `tls`).
+- Rückgabe: `sock, { tls, zert, port, rueckfall, tofu, fingerabdruck }` oder `nil, fehler, art` (`ca`, `tcp`, `tls`).
+- Pocket-Computer und Funknetz (`ent_proto.tlsPflicht`): nur TLS und nur mit CA, kein TOFU.
 
 ### 8.4 CTTP und CTTPS (`cttp.lua`)
 ```
@@ -455,6 +456,34 @@ Emulator (CraftOS-PC 2.8.3), Test `tlsdienste`:
 - Zufall in CC ist nur **spieltauglich**: `random.initAuto` sammelt Entropie aus Zeitmessungen
   (mit Cryptographic Accelerator aus dessen Zufallsquelle). Für ein Spiel reicht das, für echte
   Geheimnisse nicht.
+
+### 8.7 Ohne CA: Vertrauen beim ersten Kontakt (TOFU)
+Wer keine CA betreiben will, kann TLS trotzdem nutzen, wie SSH mit `known_hosts`:
+
+- **Server:** `tls_ca selbst /etc/tls_server.key <name..>` erzeugt einen Schlüssel mit selbst
+  unterschriebenem Zertifikat (`zert.selbst = true`, `zert.sig` = Ed25519 des eigenen Schlüssels über
+  denselben Text wie bei der CA, 10 Jahre gültig) und zeigt den Fingerabdruck.
+- **Client ohne `/etc/tls_ca.pub`:** prüft Form, Ablauf und Namen des Zertifikats, bei `selbst` auch
+  die eigene Unterschrift, danach wie immer die Transkript-Unterschrift. Erst danach gilt die
+  Merkliste `/etc/tls_tofu` (je Zeile `<name> <schlüssel-hex>`, Name = DNS-Name oder IP):
+  - Name unbekannt: Schlüssel merken (`tofu = "neu"`). Gemerkt wird also nur ein Schlüssel, zu dem der
+    Server den privaten Teil hat.
+  - Name bekannt, gleicher Schlüssel: `tofu = "bekannt"`.
+  - Name bekannt, anderer Schlüssel: Abbruch mit beiden Fingerabdrücken („hat sich geändert … möglicher
+    Mithörer“). Kein Rückfall auf Klartext. Ist der Server wirklich neu eingerichtet:
+    `tls_ca vergessen <name>`.
+- Fingerabdruck = erste 20 Hex-Zeichen von BLAKE3(Schlüssel) in Vierergruppen. Der Browser zeigt ihn
+  beim ersten Besuch oben auf der Seite, `tls_ca tofu` listet alle gemerkten.
+- `tls.verbinde(ip, ziel, port, sek, host, { tofu = true })` schaltet TOFU ein. Ohne `opt.tofu` bleibt
+  es ohne CA beim Fehler `ca` (AD, SMB, KI über `ent_proto` brauchen weiter eine CA).
+  `tls.verbindeAuto` (Web, Mail) nutzt TOFU ohne CA von selbst.
+- **Gibt es eine CA, gilt nur sie.** Selbst unterschriebene Server werden dann abgelehnt.
+- Grenze: Den **allerersten** Kontakt kann ein Mithörer übernehmen (sein Schlüssel wird gemerkt).
+  Danach fällt jeder Tausch auf. Wer sicher gehen will, vergleicht den Fingerabdruck mit dem, den
+  `tls_ca selbst` am Server gezeigt hat, oder nimmt eine CA. Pocket-Computer im Funknetz nutzen
+  deshalb kein TOFU.
+- Messung (Emulator, Test `tofu`): Handshake wie mit CA, ca. 40–60 ms, beim ersten Mal ca. 0,6 s
+  dazu für den Zufallsgenerator.
 
 ---
 

@@ -260,6 +260,32 @@ Zertifikatsfehler (fremde CA, falscher Name, abgelaufen, gesperrt) führen
 **nie** zum Rückfall auf Klartext. Der Browser zeigt dann „Die Verbindung
 ist nicht vertrauenswürdig“.
 
+### Web und Mail ohne CA (TOFU)
+
+Für eine kleine Basis ohne CA geht es auch einfacher, wie bei SSH: Der
+Server erzeugt seinen Schlüssel selbst, die Clients merken ihn sich beim
+ersten Kontakt.
+
+```
+tls_ca selbst /etc/tls_server.key shop.mc
+```
+
+Das zeigt einen **Fingerabdruck** (z. B. `3f9a 0c41 …`). Danach den
+Server neu starten. Ein Computer **ohne** `/etc/tls_ca.pub` verbindet sich
+dann verschlüsselt und merkt sich den Schlüssel in `/etc/tls_tofu`. Der
+Browser zeigt beim ersten Besuch oben auf der Seite den Fingerabdruck:
+mit dem am Server vergleichen. Ändert sich der Schlüssel später, lehnen
+Browser und Mail die Verbindung ab (möglicher Mithörer).
+
+| Befehl | Zweck |
+|---|---|
+| `tls_ca tofu` | gemerkte Server mit Fingerabdruck |
+| `tls_ca vergessen shop.mc` | Schlüssel vergessen, nur wenn der Server wirklich neu eingerichtet ist |
+
+Gilt nur für Web und Mail. AD, Netzlaufwerke, KI und Pocket-Computer
+brauchen weiter die CA. Sobald ein Computer `/etc/tls_ca.pub` hat, gilt
+nur noch die CA, und selbst unterschriebene Server lehnt er ab.
+
 ### Zertifikat sperren
 
 Ist ein Server-Schlüssel in falsche Hände geraten (Diskette verloren,
