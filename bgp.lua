@@ -22,6 +22,9 @@
 --     Nachbar-IP. Faellt ein Nachbar weg, werden seine Wege zurueckgezogen.
 -- Ohne Angabe von "netze" meldet der Router alle eigenen Netze ausser denen,
 -- in denen er Nachbarn hat (Backbone).
+-- Mit NAT (nat = { aussen = ... } in /etc/netz.cfg) bleiben die inneren Netze
+-- verborgen: der Router meldet nur seine aeussere Adresse als /32, damit die
+-- Antworten auf uebersetzte Pakete zu ihm finden. "netze" gilt zusaetzlich.
 
 local B = {}
 
@@ -78,6 +81,12 @@ function B.starte(ip, cfg)
   -- eigene Netze
   local function eigeneNetze()
     local t = {}
+    if ip.nat and ip.nat.aussen.ip then
+      local a = ip.ipText(ip.nat.aussen.ip)
+      t[schluessel(a, "255.255.255.255")] = { netz = a, maske = "255.255.255.255" }
+      for _, e in ipairs(cfg.netze or {}) do t[schluessel(e.netz, e.maske)] = { netz = e.netz, maske = e.maske } end
+      return t
+    end
     if cfg.netze then
       for _, e in ipairs(cfg.netze) do t[schluessel(e.netz, e.maske)] = { netz = e.netz, maske = e.maske } end
       return t
@@ -103,6 +112,16 @@ function B.starte(ip, cfg)
     if n.sock and n.zustand == "aktiv" then n.sock:senden(text(nachricht) .. "\n") end
   end
 
+  -- Mit NAT: Wege, die von Nachbarn im inneren Netz stammen, nie nach
+  -- draussen melden (sonst waeren die inneren Netze doch bekannt)
+  local function draussen(adresse)
+    local a = ip.nat and ip.nat.aussen
+    return a ~= nil and a.ip ~= nil and ip.imNetz(ip.ipZahl(adresse), a.ip, a.maske)
+  end
+  local function versteckt(r, n)
+    return ip.nat ~= nil and r.von ~= nil and draussen(n.ip) and not draussen(r.von)
+  end
+
   -- Wege an einen Nachbarn melden (neu/geaendert) bzw. zurueckziehen
   local function melde(n, schluesselListe, wegListe)
     if n.zustand ~= "aktiv" then return end
@@ -110,7 +129,7 @@ function B.starte(ip, cfg)
     for _, k in ipairs(schluesselListe) do
       local r = B.beste[k]
       if r then
-        if r.von == n.ip then
+        if r.von == n.ip or versteckt(r, n) then
           weg[#weg + 1] = { netz = r.netz, maske = r.maske }      -- nicht zurueckspielen
         else
           local pfad = { meinAs }

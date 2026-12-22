@@ -118,6 +118,23 @@ SZENARIEN = {
         (10, "szenarien/mobile/ap_c.lua"),
         (11, "szenarien/mobile/pocket.lua"),
     ],
+    # NAT: Einheitstest von nat.lua (ohne Netz)
+    "nateinheit": [
+        (0, "szenarien/nat/einheit.lua"),
+    ],
+    # NAT: zwei Basen mit gleichem Adressbereich hinter NAT-Routern, Kern mit
+    # BGP und DNS draussen (Masquerading, Portweiterleitung, Hairpin,
+    # Traceroute, Firewall, BGP-Meldungen)
+    "nat": [
+        (0, "szenarien/nat/dns.lua"),
+        (1, "szenarien/nat/kern.lua"),
+        (2, "szenarien/nat/router_a.lua"),
+        (3, "szenarien/nat/router_b.lua"),
+        (4, "szenarien/nat/web_a.lua"),
+        (5, "szenarien/nat/web_b.lua"),
+        (6, "szenarien/nat/innen_router.lua"),
+        (7, "szenarien/nat/client.lua"),
+    ],
     "radio": [
         (0, "szenarien/radio/sender.lua"),
         (1, "szenarien/radio/empfaenger.lua"),

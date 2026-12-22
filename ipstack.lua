@@ -269,8 +269,17 @@ local function arpPflege()
 end
 
 -- ================= ICMP =================
-local function icmpAntwort(an, typ, id, quelle)
-  S.sendeIp(an, "icmp", { typ = typ, id = id }, { quelle = quelle })
+local function icmpAntwort(an, typ, id, quelle, orig)
+  S.sendeIp(an, "icmp", { typ = typ, id = id, orig = orig }, { quelle = quelle })
+end
+
+-- Kopf des Pakets, das einen ICMP-Fehler ausloest (fuer NAT-Router auf dem
+-- Rueckweg, siehe nat.lua). Bei Ping steht die Echo-ID in qport/zport.
+local function kopfVon(p)
+  local d = type(p.daten) == "table" and p.daten or {}
+  local o = { proto = p.proto, quelle = p.quelle, ziel = p.ziel, qport = d.qport, zport = d.zport }
+  if p.proto == "icmp" then o.qport, o.zport = d.id, d.id end
+  return o
 end
 
 -- ================= UDP =================
@@ -580,14 +589,20 @@ end
 local function weiterleiten(p, iface)
   if p.ttl <= 1 then
     local id = (p.proto == "icmp" and type(p.daten) == "table") and p.daten.id or nil
-    icmpAntwort(p.quelle, "zeit", id, iface and iface.ip)
+    icmpAntwort(p.quelle, "zeit", id, iface and iface.ip, kopfVon(p))
     return
+  end
+  if S.nat then
+    local raus = weg(p.ziel)
+    local q = S.nat:ausgang(p, iface, raus)
+    if not q then S.statistik.verworfen = S.statistik.verworfen + 1; return end
+    p = q
   end
   S.statistik.weitergeleitet = S.statistik.weitergeleitet + 1
   local ok = S.sendeIp(p.ziel, p.proto, p.daten, { ttl = p.ttl - 1, quelle = p.quelle })
   if not ok then
     local id = (p.proto == "icmp" and type(p.daten) == "table") and p.daten.id or nil
-    icmpAntwort(p.quelle, "unerreichbar", id, iface and iface.ip)
+    icmpAntwort(p.quelle, "unerreichbar", id, iface and iface.ip, kopfVon(p))
   end
 end
 
@@ -616,10 +631,15 @@ end
 -- /etc/firewall.cfg, eine Regel je Zeile (# = Kommentar):
 --   standard <ein|weiter> <erlauben|sperren>
 --   <erlauben|sperren> <ein|weiter> [tcp|udp|icmp] [von NETZ] [nach NETZ] [port N]
+--   weiterleiten <tcp|udp> PORT nach IP [port N]   (Portweiterleitung, nur mit NAT)
 -- ein = Pakete an diesen Computer, weiter = Pakete, die ein Router durchleitet.
 -- NETZ = 10.1.0.0/24, eine einzelne IP oder *. Die erste passende Regel gilt.
 -- Antworten auf erlaubte Verbindungen kommen immer durch (Verbindungsverfolgung),
 -- ICMP-Antworten (Ping-Antwort, Traceroute) ebenso.
+-- Mit NAT (nat.lua) prueft die Kette "weiter" die inneren Adressen: bei
+-- Portweiterleitungen das Ziel nach der Uebersetzung, beim Masquerading den
+-- Absender vor der Uebersetzung. Eine Portweiterleitung gibt ihren Port frei,
+-- solange keine ausdrueckliche Regel davor "sperren" sagt.
 local verfolgung = {}    -- Fluss -> Zeit
 
 local function fluss(proto, q, qp, z, zp)
@@ -637,7 +657,8 @@ end
 function S.ladeFirewall()
   S.firewall = nil
   if not fs.exists(S.FIREWALL) then return end
-  local fw = { standard = { ein = "erlauben", weiter = "erlauben" }, regeln = {}, fehler = {} }
+  local fw = { standard = { ein = "erlauben", weiter = "erlauben" }, regeln = {}, fehler = {},
+               weiterleitungen = {} }
   local f = fs.open(S.FIREWALL, "r")
   local nr = 0
   while true do
@@ -661,6 +682,15 @@ function S.ladeFirewall()
           else ok = false; i = i + 1 end
         end
         if ok then fw.regeln[#fw.regeln + 1] = r else fw.fehler[#fw.fehler + 1] = nr end
+      elseif w[1] == "weiterleiten" then
+        local okN, N = pcall(S.natModul)
+        local r = okN and N.leseWeiterleitung(w, S.ipZahl) or nil
+        local doppelt = false
+        for _, a in ipairs(fw.weiterleitungen) do
+          if r and a.proto == r.proto and a.port == r.port then doppelt = true end
+        end
+        if r and not doppelt then fw.weiterleitungen[#fw.weiterleitungen + 1] = r
+        else fw.fehler[#fw.fehler + 1] = nr end
       else
         fw.fehler[#fw.fehler + 1] = nr
       end
@@ -684,11 +714,13 @@ local function erlaubt(p, kette)
   local d = type(p.daten) == "table" and p.daten or {}
   local zurueck = fluss(p.proto, p.ziel, d.zport, p.quelle, d.qport)
   if verfolgung[zurueck] then verfolgung[zurueck] = os.clock(); return true end
+  if p.natVerbunden then return true end    -- erlaubte Verbindung mit NAT (nat.lua)
   if p.proto == "icmp" and d.typ ~= "echo" then return true end
-  local aktion = fw.standard[kette]
+  local aktion, getroffen = fw.standard[kette], false
   for _, r in ipairs(fw.regeln) do
-    if r.kette == kette and regelPasst(r, p, d) then aktion = r.aktion; break end
+    if r.kette == kette and regelPasst(r, p, d) then aktion = r.aktion; getroffen = true; break end
   end
+  if not getroffen and p.portfreigabe and kette == "weiter" then aktion = "erlauben" end
   if aktion == "erlauben" then
     verfolgung[fluss(p.proto, p.quelle, d.qport, p.ziel, d.zport)] = os.clock()
     return true
@@ -713,6 +745,10 @@ end
 
 local function ipEingang(p, iface)
   if type(p) ~= "table" or not p.ziel then return end
+  if S.nat and iface then
+    p = S.nat:eingang(p, iface)
+    if not p then S.statistik.verworfen = S.statistik.verworfen + 1; return end
+  end
   local fuerMich = p.ziel == ALLE or istEigene(p.ziel)
   if not fuerMich and iface and p.ziel == broadcastVon(iface) then fuerMich = true end
   if fuerMich then
@@ -766,6 +802,7 @@ local function netzSchleife()
       elseif a == pflege then
         arpPflege()
         verfolgungPflegen()
+        if S.nat then S.nat:pflegen() end
         pflege = os.startTimer(1)
       end
     elseif e == "ip_lokal" then
@@ -907,6 +944,48 @@ function S.ping(ziel, sekunden, ttl)
   end
 end
 
+-- ================= NAT =================
+-- Option je Router, Standard aus: /etc/netz.cfg  nat = { aussen = "<modem oder IP>" }
+-- Ablauf und Regeln: siehe nat.lua. S.nat ist nil, solange NAT aus ist.
+S.nat = nil
+
+function S.natModul()
+  if not package.path:find("/Apps/?.lua", 1, true) then
+    package.path = package.path .. ";/Apps/?.lua;/Apps/?/init.lua"
+  end
+  local ok, N = pcall(require, "nat")
+  if not ok or type(N) ~= "table" then error("NAT: nat.lua fehlt (update installiere router)", 0) end
+  return N
+end
+
+-- Ist ein Port auf diesem Computer schon von einem Programm belegt?
+function S.portBelegt(proto, port)
+  if proto == "udp" then return udpPorts[port] ~= nil end
+  if proto == "tcp" then return tcpPorts[port] ~= nil or lauscher[port] ~= nil end
+  return false
+end
+
+function S.ladeNat()
+  S.nat = nil
+  local c = S.cfg.nat
+  if not c or not S.cfg.weiterleiten then return end
+  local name = type(c) == "table" and c.aussen or nil
+  local aussen
+  for _, i in ipairs(S.ifs) do
+    if name and (i.name == name or (i.ip and S.ipText(i.ip) == name)) then aussen = i end
+  end
+  if not aussen or not aussen.ip then
+    error("NAT: aeussere Schnittstelle '" .. tostring(name) .. "' nicht gefunden (/etc/netz.cfg: nat.aussen)", 0)
+  end
+  S.nat = S.natModul().neu({
+    aussen = aussen,
+    weg = function(ziel) local i = weg(ziel); return i end,
+    belegt = S.portBelegt,
+    weiterleitungen = function() return S.firewall and S.firewall.weiterleitungen or {} end,
+    ablauf = type(c) == "table" and c.ablauf or nil,
+  })
+end
+
 -- ================= Gemeinsamer Dienst =================
 -- Fuer den Desktop: Konfiguration und Modems einmal oeffnen, danach liefert
 -- require("ipstack") in jedem Programm diese Instanz. Der Aufrufer muss
@@ -920,6 +999,7 @@ function S.dienst()
   S.ladeKonfig()
   S.oeffneSchnittstellen()
   S.ladeFirewall()
+  S.ladeNat()
   S.istDienst = true
   _G.__ipstack = S
   return S
@@ -977,6 +1057,7 @@ function S.starte(haupt)
     S.ladeKonfig()
     S.oeffneSchnittstellen()
     S.ladeFirewall()
+    S.ladeNat()
     hauptP = { co = coroutine.create(function()
       S.dhcpWennNoetig()
       return haupt()

@@ -102,8 +102,8 @@ return {
     dateien = { "mail.lua" }, braucht = { "netz-basis", "tls" },
   },
   router = {
-    text = "Router mit automatischem Routing und Firewall",
-    dateien = { "router.lua", "bgp.lua" }, braucht = { "netz-basis" },
+    text = "Router mit automatischem Routing, Firewall und NAT",
+    dateien = { "router.lua", "bgp.lua", "nat.lua" }, braucht = { "netz-basis" },
   },
   dnsserver = {
     text = "DNS-Server",

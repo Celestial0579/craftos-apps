@@ -33,7 +33,11 @@ In der [Vergabeliste](Netzplan#vergabeliste) eintragen:
 3. Automatisches Routing → *Ja*, AS **`65003`**.
 4. Gateway **leer** (die Wege kommen per BGP), DNS **`10.0.0.53`**.
 5. Firewall mit Grundschutz → *Ja*, innen = Kabel-Modem.
-6. Neu starten.
+6. NAT einschalten? → meist *Nein*. *Ja* nur, wenn die Basis einen
+   Adressbereich nutzt, den es schon gibt, oder verborgen bleiben soll.
+   Dann: außen = Ender-Modem, Server per Portweiterleitung freigeben
+   ([HowTo: Dienste](HowTo-Dienste#nat-und-portweiterleitung)).
+7. Neu starten.
 
 ## 4. Prüfen
 
