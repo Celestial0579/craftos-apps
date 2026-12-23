@@ -4,7 +4,8 @@
 --                         Zertifikat ohne Schluessel, 445 abgelaufen)
 -- Prueft: erster Kontakt merkt den Schluessel (erst nach dem Beweis), zweiter
 -- erkennt ihn wieder, anderer Schluessel wird abgelehnt, Name im Zertifikat,
--- Ablauf, CTTPS ueber TOFU, kein Herabstufen, Funknetz ohne TOFU, mit CA gilt
+-- Ablauf, CTTPS ueber TOFU, kein Herabstufen, Funknetz mit TOFU und nie
+-- Klartext, mit CA gilt
 -- nur die CA, tls_ca tofu/vergessen, Handshake-Dauer.
 local T = require("t")
 local H = require("netzhilfe")
@@ -148,11 +149,23 @@ local function test()
     table.concat(alles, " | "))
   cttp.schliesseAlle()
 
-  -- Funknetz/Pocket: kein TOFU
+  -- Funknetz/Pocket (ent_proto.tlsPflicht): TOFU auch dort, nie Klartext
+  tls.tofuVergessen("tofu.test")
   ip.funknetz = true
-  local s8, e8 = tls.verbindeAuto(ip, "tofu.test", 80, 443, 10)
+  local s8, i8 = tls.verbindeAuto(ip, "tofu.test", 80, 443, 10)
+  T.check("Funknetz: ohne CA per TOFU, Schluessel gemerkt", s8 ~= nil and type(i8) == "table" and i8.tls == true
+    and i8.tofu == "neu" and tls.tofuListe()["tofu.test"] ~= nil, type(i8) == "table" and tostring(i8.tofu) or i8)
+  if s8 then s8:schliessen() end
+  local s8b, e8b = tls.verbindeAuto(ip, "10.0.0.11", 80, 443, 10, { host = "tofu.test" })
+  T.check("Funknetz: anderer Schluessel abgelehnt", s8b == nil and tostring(e8b):find("geaendert", 1, true) ~= nil, e8b)
+  local s8c, e8c = tls.verbindeAuto(ip, "10.0.0.10", 80, 4430, 5, { merken = false })
   ip.funknetz = nil
-  T.check("Funknetz: ohne CA kein TOFU und kein Klartext", s8 == nil, e8)
+  T.check("Funknetz: ohne TLS-Port kein Rueckfall auf Klartext", s8c == nil, e8c)
+  if s8c then s8c:schliessen() end
+  local k8, i8k = tls.verbindeAuto(ip, "10.0.0.10", 80, 4430, 5, { merken = false })
+  T.check("Gegenprobe ohne Funknetz: Rueckfall auf Klartext", k8 ~= nil and type(i8k) == "table" and i8k.tls == false,
+    type(i8k) == "table" and tostring(i8k.rueckfall) or i8k)
+  if k8 then k8:schliessen() end
 
   -- Mit CA gilt nur die CA (selbst unterschriebene Server werden abgelehnt)
   ausgabe("/Apps/tls_ca.lua", "init")

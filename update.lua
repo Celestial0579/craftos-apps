@@ -33,9 +33,15 @@
 -- Quelle: zuerst der Git-Spiegel im CC-Netz (Name git.mc, siehe
 -- gitspiegel.lua), sonst GitHub. Ueber den Spiegel braucht ein Computer kein
 -- HTTP, nur das Netz (/etc/netz.cfg). Zum Spiegel geht es nur verschluesselt
--- (TLS, /etc/tls_ca.pub): ein falscher Spiegel koennte sonst jedem Computer
--- Programme unterschieben. "update quelle klartext an" erlaubt ihn ohne TLS,
--- aber nur, solange es keine CA gibt, und nie beim Abgleich beim Start.
+-- (TLS): ein falscher Spiegel koennte sonst jedem Computer Programme
+-- unterschieben. Mit /etc/tls_ca.pub gilt die CA. Ohne CA merkt sich update
+-- den Schluessel des Spiegels beim ersten Aufruf von Hand (TOFU, siehe
+-- tls.lua) und zeigt den Fingerabdruck; danach nimmt es nur noch diesen
+-- Schluessel. Risiko: wer beim ersten Kontakt dazwischensitzt, wird gemerkt
+-- (Fingerabdruck mit dem vergleichen, den "tls_ca selbst" am Spiegel
+-- ausgegeben hat). Der Abgleich beim Start merkt sich nie einen Schluessel.
+-- "update quelle klartext an" erlaubt den Spiegel ohne TLS, aber nur,
+-- solange es keine CA gibt, und nie beim Abgleich beim Start.
 -- Einen aelteren Stand als den installierten nimmt update nur, wenn er mit
 -- "update version <commit>" festgehalten ist.
 -- Einstellungen: /etc/update.cfg (quelle, spiegel, klartext, repo, zweig).
@@ -133,6 +139,12 @@ local QUELLE  = (cfg.quelle == "github" or cfg.quelle == "spiegel") and cfg.quel
 local CA_DA   = fs.exists("/etc/tls_ca.pub")
 -- Klartext zum Spiegel nur, solange es keine CA gibt: mit CA immer TLS
 local KLARTEXT = cfg.klartext == true and not CA_DA
+-- Ohne CA: TLS per TOFU, wenn tls.lua installiert ist
+local okTls, TLS = pcall(require, "tls")
+if not okTls or type(TLS) ~= "table" then TLS = nil end
+local function tofuSchluessel()
+  return TLS and not CA_DA and TLS.tofuListe()[SPIEGEL:lower()] or nil
+end
 
 -- ================= Auswahlliste =================
 -- Liste zum Ankreuzen, eine Zeile je Eintrag (auf Bildschirmbreite gekuerzt).
@@ -388,7 +400,9 @@ if befehl == "quelle" then
   print("Git-Spiegel: " .. (cfg.spiegel or "git.mc") .. ", "
     .. (CA_DA and "nur verschluesselt (TLS)"
       or (cfg.klartext == true and "Klartext erlaubt (keine CA), nicht beim Start"
-        or "aus - /etc/tls_ca.pub fehlt")))
+        or (TLS and ("verschluesselt ohne CA (TOFU), Schluessel "
+          .. (tofuSchluessel() and TLS.fingerabdruck(tofuSchluessel()) or "noch nicht gemerkt")))
+        or "aus - tls.lua fehlt")))
   if cfg.klartext == true and CA_DA then
     print("(klartext an gilt nur ohne CA - mit /etc/tls_ca.pub immer TLS)")
   end
@@ -451,18 +465,23 @@ end
 -- ================= Git-Spiegel (CC-Netz) =================
 local netzGrund = "kein Netz eingerichtet (/etc/netz.cfg)"
 
--- Klartext nie beim Abgleich beim Start (update auto, "leise"): sonst koennte
--- jeder, der sich git.mc nennt, unbemerkt Programme auf alle Computer bringen
+-- Beim Abgleich beim Start (update auto, "leise") nie Klartext und ohne CA
+-- nur mit schon gemerktem Schluessel: sonst koennte jeder, der sich git.mc
+-- nennt, unbemerkt Programme auf alle Computer bringen
 local function spiegelMoeglich()
-  return QUELLE ~= "github" and (CA_DA or (KLARTEXT and not leise))
+  if QUELLE == "github" then return false end
+  if CA_DA then return true end
+  if KLARTEXT then return not leise end
+  return TLS ~= nil and (not leise or tofuSchluessel() ~= nil)
 end
 
 -- Verbindung zum Spiegel: { name, anfrage(pfad, extra), staende() } oder nil, fehler
 local function spiegel(ip)
   if QUELLE == "github" then return nil, "abgeschaltet (update quelle)" end
   if not spiegelMoeglich() then
-    return nil, KLARTEXT and "beim Start nicht im Klartext (update von Hand starten)"
-      or "nur mit TLS - /etc/tls_ca.pub fehlt"
+    if KLARTEXT then return nil, "beim Start nicht im Klartext (update von Hand starten)" end
+    if not TLS then return nil, "nur mit TLS - tls.lua fehlt (update installiere browser)" end
+    return nil, "beim Start nur mit gemerktem Schluessel (ohne CA: einmal update von Hand starten)"
   end
   if not ip then return nil, netzGrund end
   local okC, cttp = pcall(require, "cttp")
@@ -476,6 +495,10 @@ local function spiegel(ip)
     local a, fehler = cttp.hole(ip, basis .. pfad .. "?" .. repoFelder .. (extra or ""), { sekunden = 20 })
     if not a then return nil, fehler end
     sp.name = SPIEGEL .. (a.tls and " (TLS)" or " (Klartext)")
+    if a.tofu == "neu" then
+      print("Neuer Schluessel fuer " .. SPIEGEL .. " gemerkt (TOFU, ohne CA), Fingerabdruck "
+        .. tostring(a.fingerabdruck) .. ". Mit dem Fingerabdruck am Spiegel vergleichen (tls_ca selbst).")
+    end
     if not a.tls and not gewarnt then
       gewarnt = true
       printError("Warnung: " .. SPIEGEL .. " antwortet ohne TLS - Programme koennen unterwegs veraendert werden.")

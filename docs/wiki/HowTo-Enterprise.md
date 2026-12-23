@@ -282,8 +282,15 @@ Browser und Mail die Verbindung ab (möglicher Mithörer).
 | `tls_ca tofu` | gemerkte Server mit Fingerabdruck |
 | `tls_ca vergessen shop.mc` | Schlüssel vergessen, nur wenn der Server wirklich neu eingerichtet ist |
 
-Gilt nur für Web und Mail. AD, Netzlaufwerke, KI und Pocket-Computer
-brauchen weiter die CA. Sobald ein Computer `/etc/tls_ca.pub` hat, gilt
+Gilt für Web und Mail (auch auf Pocket-Computern, dort nie Klartext) und
+für `update` über den Git-Spiegel. AD, Netzlaufwerke und KI brauchen
+weiter die CA.
+
+> **Risiko:** Den allerersten Kontakt kann ein Mithörer übernehmen – sein
+> Schlüssel wird dann gemerkt. Im Funknetz hört jeder in Reichweite mit.
+> Den Fingerabdruck deshalb mit dem am Server vergleichen. `update` merkt
+> einen neuen Schlüssel des Spiegels nur, wenn du es von Hand startest,
+> und zeigt den Fingerabdruck; beim Start des Computers nie. Sobald ein Computer `/etc/tls_ca.pub` hat, gilt
 nur noch die CA, und selbst unterschriebene Server lehnt er ab.
 
 ### Zertifikat sperren

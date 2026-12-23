@@ -563,12 +563,12 @@ end
 function T.verbindeAuto(ip, ziel, port, tlsPort, sekunden, opt)
   opt = opt or {}
   local modus = opt.modus or "auto"
-  -- Pocket-Computer und Funknetz: nie Klartext und nur mit CA, kein TOFU
-  -- (im Funknetz kann jeder den ersten Kontakt abfangen; ent_proto.tlsPflicht)
-  local tofu = true
+  -- Pocket-Computer und Funknetz (ent_proto.tlsPflicht): nie Klartext. Ohne
+  -- CA auch dort TOFU - Risiko: im Funknetz kann jeder in Reichweite den
+  -- ersten Kontakt abfangen und sich als Server ausgeben (PROTOCOL.md 8.7)
   do
     local okp, ep = pcall(require, "ent_proto")
-    if okp and type(ep) == "table" and ep.tlsPflicht and ep.tlsPflicht(ip) then modus = "tls"; tofu = false end
+    if okp and type(ep) == "table" and ep.tlsPflicht and ep.tlsPflicht(ip) then modus = "tls" end
   end
   local name = opt.host or ziel
   name = type(name) == "string" and name:lower() or nil
@@ -579,7 +579,7 @@ function T.verbindeAuto(ip, ziel, port, tlsPort, sekunden, opt)
     return s, info
   end
   if modus == "klar" then return klar({}) end
-  local s, z, art = T.verbinde(ip, ziel, tlsPort, sekunden, opt.host, { tofu = tofu })
+  local s, z, art = T.verbinde(ip, ziel, tlsPort, sekunden, opt.host, { tofu = true })
   if s then
     if opt.merken ~= false and name then T.merke(name) end
     return s, { tls = true, zert = z, port = tlsPort, tofu = art,

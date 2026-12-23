@@ -47,7 +47,7 @@ einem Paket eingetragen werden**, sonst liefert der Updater sie nicht aus
 **Git-Spiegel:** Ohne Anmeldung erlaubt GitHub nur 60 Abfragen pro Stunde –
 für alle Computer eines Servers zusammen. Ein Computer mit `gitspiegel`
 holt den Stand einmal je Takt und verteilt ihn im eigenen Netz (`git.mc`).
-`update` fragt dort zuerst, verschlüsselt (braucht `/etc/tls_ca.pub`), und
+`update` fragt dort zuerst, verschlüsselt (mit `/etc/tls_ca.pub` über die CA, sonst per TOFU), und
 braucht dann selbst kein HTTP. Einrichten: [HowTo: Dienste](https://github.com/Celestial0579/craftos-apps/wiki/HowTo-Dienste).
 
 Ganz ohne HTTP und Netz: die Dateien einfach ins Fenster der Turtle bzw.

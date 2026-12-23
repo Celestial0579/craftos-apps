@@ -397,7 +397,7 @@ Handshake-Zeilen werden nur eingelesen, wenn sie höchstens 128 KiB lang sind un
   werden nur Namen und Adressen aus `A-Z a-z 0-9 . - _` (höchstens 253 Zeichen), damit ein Name mit
   Zeilenumbruch keine weiteren Einträge in die Datei schreibt.
 - Rückgabe: `sock, { tls, zert, port, rueckfall, tofu, fingerabdruck }` oder `nil, fehler, art` (`ca`, `tcp`, `tls`).
-- Pocket-Computer und Funknetz (`ent_proto.tlsPflicht`): nur TLS und nur mit CA, kein TOFU.
+- Pocket-Computer und Funknetz (`ent_proto.tlsPflicht`): nur TLS, nie Klartext; ohne CA per TOFU (8.7).
 
 ### 8.4 CTTP und CTTPS (`cttp.lua`)
 ```
@@ -476,12 +476,18 @@ Wer keine CA betreiben will, kann TLS trotzdem nutzen, wie SSH mit `known_hosts`
   beim ersten Besuch oben auf der Seite, `tls_ca tofu` listet alle gemerkten.
 - `tls.verbinde(ip, ziel, port, sek, host, { tofu = true })` schaltet TOFU ein. Ohne `opt.tofu` bleibt
   es ohne CA beim Fehler `ca` (AD, SMB, KI über `ent_proto` brauchen weiter eine CA).
-  `tls.verbindeAuto` (Web, Mail) nutzt TOFU ohne CA von selbst.
+  `tls.verbindeAuto` (Web, Mail, auch auf Pocket-Computern und im Funknetz) nutzt TOFU ohne CA von
+  selbst. `update` nutzt TOFU zum Git-Spiegel (9.4).
 - **Gibt es eine CA, gilt nur sie.** Selbst unterschriebene Server werden dann abgelehnt.
 - Grenze: Den **allerersten** Kontakt kann ein Mithörer übernehmen (sein Schlüssel wird gemerkt).
   Danach fällt jeder Tausch auf. Wer sicher gehen will, vergleicht den Fingerabdruck mit dem, den
-  `tls_ca selbst` am Server gezeigt hat, oder nimmt eine CA. Pocket-Computer im Funknetz nutzen
-  deshalb kein TOFU.
+  `tls_ca selbst` am Server gezeigt hat, oder nimmt eine CA.
+- **Risiko im Funknetz:** Pocket-Computer und `mobil`-Funknetz nutzen TOFU ebenfalls (nie Klartext).
+  Funk hört jeder in Reichweite; wer beim ersten Kontakt dazwischensitzt, kann sich als Server
+  ausgeben und wird gemerkt. Dort den Fingerabdruck besonders vergleichen oder eine CA nehmen.
+- **Risiko bei `update`:** Ein beim ersten Kontakt gefälschter Git-Spiegel würde gemerkt und könnte
+  Programme ausliefern. Deshalb merkt `update` einen neuen Schlüssel nur beim Aufruf von Hand und zeigt
+  den Fingerabdruck; der Abgleich beim Start nimmt nur einen schon gemerkten (9.4).
 - Messung (Emulator, Test `tofu`): Handshake wie mit CA, ca. 40–60 ms, beim ersten Mal ca. 0,6 s
   dazu für den Zufallsgenerator.
 
@@ -543,8 +549,10 @@ Die Abfragefelder `repo=<besitzer/name>` und `zweig=<zweig>` wählen das Repo (S
 (alles optional).
 
 1. **Spiegel** (`auto`, `spiegel`): mit `/etc/tls_ca.pub` nur über `cttps://<spiegel>`, auch wenn
-   `klartext = true` gesetzt ist. Ohne CA nur mit `klartext = true` über `cttp://<spiegel>`, und
-   nie beim Abgleich beim Start (`update leise` aus `/startup/01_update.lua`). Antwortet der
+   `klartext = true` gesetzt ist. Ohne CA über `cttps://<spiegel>` per TOFU (8.7): ein neuer
+   Schlüssel wird nur beim Aufruf von Hand gemerkt (Meldung mit Fingerabdruck), der Abgleich beim
+   Start (`update leise` aus `/startup/01_update.lua`) nimmt nur einen schon gemerkten. Mit
+   `klartext = true` (nur ohne CA) über `cttp://<spiegel>`, nie beim Abgleich beim Start. Antwortet der
    Spiegel ohne TLS, gibt `update` eine Warnzeile aus. `/stand?repo=..&zweig=..[&stand=..]`,
    dann `/objekt/<sha>` je Datei, die Größe wird geprüft. Dateien, die der Spiegel nicht hat, kommen
    über raw von GitHub (wenn HTTP da ist).
