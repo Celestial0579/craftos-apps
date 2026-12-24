@@ -115,7 +115,9 @@ local function test()
   local stA = warteAufStand(gh.commitA, 60)
   T.check("Spiegel: erster Abgleich liefert Stand A", stA ~= false)
   if not stA then return end
-  local z = zaehlerBis(function(t) return t.api >= 3 end)
+  -- api und roh zusammen abwarten: die Zaehler werden alle 0,3 s geschrieben,
+  -- die API-Abfragen sind vor den raw-Downloads fertig
+  local z = zaehlerBis(function(t) return t.api >= 3 and (t.roh or 0) >= 10 end)
   T.log("Erster Abgleich (Start bis Stand gespeichert): " .. tostring(z.ersterAbgleichMs) .. " ms")
   T.check("Spiegel: erster Abgleich mit 3 API-Abfragen (Zweig, Commit, Baum)", z.api == 3, z.api)
   T.check("Spiegel: 10 Dateien ueber raw geladen (pakete.lua und die Paketdateien)", z.roh == 10, z.roh)
@@ -141,6 +143,9 @@ local function test()
     z2 and z2.api == z.api + 1 and z2.nichtGeaendert == 1 and z2.roh == z.roh,
     z2 and (z2.api .. " API, " .. z2.nichtGeaendert .. "x 304, " .. z2.roh .. " raw") or "kein Abgleich")
   z2 = z2 or zaehler()
+  local start = hole("/")
+  T.check("Startseite: Abgleich mit 304 gilt als unveraendert (kein Fehler)",
+    start and enthaelt(start.inhalt, "Letzter Abgleich: ", " - unveraendert"), start and kurz(start.inhalt))
 
   local gleich = true
   for _, pfad in ipairs({ "ipstack.lua", "tls.lua", "cttp.lua", "update.lua", "lizenz.txt", "gross.lua" }) do
@@ -352,6 +357,37 @@ local function test()
   aus = gemerkt("test/apps", "anders")
   T.check("Anderer Zweig: kein Rueckschritt", enthaelt(aus, "Update " .. gh.commitE:sub(1, 7))
     and not enthaelt(aus, "bleibe dabei"), kurz(aus))
+
+  -- ================= Abgebrochene Uebertragungen =================
+  -- raw liefert hallo.lua einmal ein Byte zu kurz: der Spiegel uebernimmt
+  -- Stand F nicht und holt ihn beim naechsten Abgleich vollstaendig
+  G.mitF(gh)
+  T.datei("/disk/signal_f_kurz", "los")
+  local seiteF = ""
+  local abgelehnt = H.warte(function()
+    local s = hole("/")
+    seiteF = s and s.inhalt or ""
+    return seiteF:find("unvollstaendig", 1, true) ~= nil
+  end, 30)
+  local stE = standJson()
+  T.check("Spiegel: zu kurze Datei von raw abgelehnt, Stand bleibt E",
+    abgelehnt and stE and stE.commit == gh.commitE, kurz(seiteF))
+  T.datei("/disk/signal_abgleich", "los")
+  local stF = warteAufStand(gh.commitF, 30)
+  T.check("Spiegel: naechster Abgleich holt Stand F vollstaendig", stF ~= false
+    and stF.gespiegelt["hallo.lua"] == #gh.f["hallo.lua"])
+  -- Objekt in der Ablage des Spiegels zu kurz: update nimmt es nicht
+  local shaF = G.sha("blob", gh.f["hallo.lua"])
+  local vorherHallo = lies("/Apps/hallo.lua")
+  T.datei("/disk/signal_objekt_kurz", shaF)
+  H.warte(function() return not fs.exists("/disk/signal_objekt_kurz") end, 10)
+  aus = update()
+  T.check("update: zu kurzes Objekt vom Spiegel abgelehnt", enthaelt(aus, "unvollstaendig")
+    and lies("/Apps/hallo.lua") == vorherHallo, kurz(aus))
+  T.datei("/disk/signal_objekt_heil", shaF)
+  H.warte(function() return not fs.exists("/disk/signal_objekt_heil") end, 10)
+  aus = update()
+  T.check("update: mit heilem Objekt Stand F", lies("/Apps/hallo.lua") == gh.f["hallo.lua"], kurz(aus))
 
   -- ================= GitHub-Limit =================
   local vorher = zaehler().api

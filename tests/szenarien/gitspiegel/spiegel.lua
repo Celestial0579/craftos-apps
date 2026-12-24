@@ -5,6 +5,9 @@
 --   signal_abgleich      sofort abgleichen (ohne Aenderung im Repo)
 --   signal_zurueck       Force-Push: der Zweig zeigt wieder auf Stand B
 --   signal_d, signal_e   Stand D (Zeit in der Zukunft) auf B, dann Stand E
+--   signal_f_kurz        Stand F, raw liefert hallo.lua einmal zu kurz
+--   signal_objekt_kurz   Objekt <sha> (Inhalt der Datei) in der Ablage um
+--                        ein Byte kuerzen; signal_objekt_heil stellt es her
 --   signal_limit         GitHub meldet ab jetzt nur noch 1 freie Abfrage
 -- /disk/spiegel_zaehler: Abfragen an GitHub (api, roh, nichtGeaendert), Ablage.
 local T = require("t")
@@ -79,6 +82,26 @@ local function kontrolle()
       fs.delete("/disk/signal_e")
       G.mitE(gh)
       os.queueEvent("gitspiegel_jetzt")
+    end
+    if fs.exists("/disk/signal_f_kurz") then
+      fs.delete("/disk/signal_f_kurz")
+      G.mitF(gh)
+      gh.kurz = { ["hallo.lua"] = true }
+      os.queueEvent("gitspiegel_jetzt")
+    end
+    for _, art in ipairs({ "kurz", "heil" }) do
+      local signal = "/disk/signal_objekt_" .. art
+      if fs.exists(signal) then
+        local f = fs.open(signal, "r")
+        local objekt = f.readAll():match("^%x+")
+        f.close()
+        local inhalt = gh.f["hallo.lua"]
+        if objekt and objekt == G.sha("blob", inhalt) then
+          -- "r" = ungepackt (siehe entpacke in gitspiegel.lua)
+          T.datei(fs.combine(OBJEKTE, objekt), "r" .. (art == "kurz" and inhalt:sub(1, -2) or inhalt))
+        end
+        fs.delete(signal)
+      end
     end
     if fs.exists("/disk/signal_limit") then
       fs.delete("/disk/signal_limit")

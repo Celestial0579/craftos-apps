@@ -149,6 +149,11 @@ function Repo:roh(rest)
   pfad = pfad:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
   local inhalt = c.dateien[pfad]
   if not inhalt then return nichtGefunden({}) end
+  -- kurz[pfad]: einmal ein Byte zu wenig liefern (abgebrochene Uebertragung)
+  if self.kurz and self.kurz[pfad] then
+    self.kurz[pfad] = nil
+    return antwort(200, inhalt:sub(1, -2), {})
+  end
   return antwort(200, inhalt, {})
 end
 
@@ -259,6 +264,14 @@ function G.mitE(gh)
   gh.e["lib/gruss.lua"] = 'return "Gruss aus Stand E"\n'
   gh.commitE = gh:commit(gh.e, "Stand E", "2026-12-01T13:00:00Z")
   return gh.commitE
+end
+
+-- Stand F: hallo.lua geaendert (fuer abgebrochene Uebertragungen)
+function G.mitF(gh)
+  gh.f = kopie(gh.e)
+  gh.f["hallo.lua"] = 'print("Hallo vom Stand F")\n'
+  gh.commitF = gh:commit(gh.f, "Stand F", "2026-12-01T14:30:00Z")
+  return gh.commitF
 end
 
 G.sha = sha
