@@ -22,6 +22,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "tests"
+# Frist ohne Abgeben, bevor CraftOS-PC einen Computer abbricht (ms)
+ABBRUCH_MS = 60000
 
 # Szenario -> Liste von (Computer-ID, Rollen-Skript). Der letzte ist der Test-Client.
 SZENARIEN = {
@@ -217,6 +219,13 @@ def lauf(name, craftos, timeout, behalten):
     client_id = rechner[-1][0]
     daten = Path(tempfile.mkdtemp(prefix="cc-test-%s-" % name))
     bereite_vor(daten, rechner)
+    # CraftOS-PC bricht einen Computer ab, der zu lange nicht abgibt ("Too
+    # long without yielding", Standard 17 s). Auf einem ausgelasteten Rechner
+    # (CI) haengt schon ein einzelnes fs.open beim Start so lange; dann laeuft
+    # die Rolle nie an. Fuer die Tests die Frist hochsetzen.
+    (daten / "config").mkdir()
+    (daten / "config" / "global.json").write_text('{"abortTimeout": %d}\n' % ABBRUCH_MS,
+                                                   encoding="utf-8")
     ergebnis = daten / "computer" / str(client_id) / "result.txt"
     log = open(daten / "craftos.log", "wb")
     proc = subprocess.Popen([craftos, "--headless", "-d", str(daten), "-i", "0"],

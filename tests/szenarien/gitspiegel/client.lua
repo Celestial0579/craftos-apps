@@ -27,11 +27,19 @@ local cttp = require("cttp")
 local tls = require("tls")
 
 local function lies(pfad)
-  if not fs.exists(pfad) then return nil end
-  local f = fs.open(pfad, "rb")
-  local t = f.readAll()
-  f.close()
-  return t
+  -- Der Spiegel schreibt seine Dateien laufend neu; genau dann liefert
+  -- fs.open kurz nil. Dann kurz warten und noch einmal lesen.
+  for _ = 1, 40 do
+    if not fs.exists(pfad) then return nil end
+    local f = fs.open(pfad, "rb")
+    if f then
+      local t = f.readAll()
+      f.close()
+      return t
+    end
+    sleep(0.05)
+  end
+  return nil
 end
 
 local function tabelle(pfad) return textutils.unserialize(lies(pfad) or "") or {} end
