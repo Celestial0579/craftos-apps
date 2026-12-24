@@ -265,6 +265,48 @@ local function router()
       f.close()
     end
   end
+
+  -- NAT (Standard aus)
+  if #cfg.schnittstellen >= 2 then
+    neueSeite("Router: NAT")
+    hinweis("NAT: Die Computer der Basis erscheinen draussen unter der Adresse dieses Routers. So koennen mehrere Basen denselben Adressbereich nutzen (z. B. jede 10.0.0.0/24), und der Aufbau der Basis bleibt verborgen. Server in der Basis macht eine Portweiterleitung von draussen erreichbar; beim DNS draussen tragen sie sich mit der Router-Adresse ein.")
+    if ui.jaNein("NAT einschalten?") then
+      local namen = {}
+      for _, s in ipairs(cfg.schnittstellen) do namen[#namen + 1] = s.modem .. "  " .. s.ip end
+      local aussen = ui.auswahl("Welches Modem fuehrt nach draussen?", namen, "Enter waehlen")
+      if aussen then
+        cfg.nat = { aussen = cfg.schnittstellen[aussen].modem }
+        local neu = {}
+        while ui.jaNein("Eine Portweiterleitung hinzufuegen?") do
+          local proto = ui.jaNein("  TCP (Nein = UDP)?") and "tcp" or "udp"
+          local port = tonumber(frageText("  Port aussen (80 Web, 25 Mail, 443 CTTPS):", "80", "^%d+$", "Bitte eine Zahl."))
+          local zielIp = frageIp("  IP des Servers in der Basis:", nil, true)
+          local zport = tonumber(frageText("  Port am Server:", tostring(port), "^%d+$", "Bitte eine Zahl."))
+          neu[#neu + 1] = "weiterleiten " .. proto .. " " .. port .. " nach " .. zielIp
+            .. (zport ~= port and (" port " .. zport) or "")
+        end
+        -- vorhandene Weiterleitungen ersetzen, alle anderen Regeln behalten
+        local zeilen = {}
+        if fs.exists(ip.FIREWALL) then
+          local f = fs.open(ip.FIREWALL, "r")
+          for z in ((f.readAll() or "") .. "\n"):gmatch("([^\n]*)\n") do
+            if not z:lower():match("^%s*weiterleiten%s") then zeilen[#zeilen + 1] = z end
+          end
+          f.close()
+          while #zeilen > 0 and zeilen[#zeilen] == "" do zeilen[#zeilen] = nil end
+        end
+        if #neu > 0 then
+          zeilen[#zeilen + 1] = "# Portweiterleitungen (NAT)"
+          for _, z in ipairs(neu) do zeilen[#zeilen + 1] = z end
+        end
+        if #zeilen > 0 then
+          local f = fs.open(ip.FIREWALL, "w")
+          f.write(table.concat(zeilen, "\n") .. "\n")
+          f.close()
+        end
+      end
+    end
+  end
   fertig(cfg, "router", {}, "Die Computer in jedem Netz tragen die Router-Adresse ihres Netzes als Gateway ein.")
 end
 

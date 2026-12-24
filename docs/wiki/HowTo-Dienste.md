@@ -163,6 +163,39 @@ standard <ein|weiter> <erlauben|sperren>
 ```
 
 `ein` = Pakete an den Router selbst, `weiter` = durchgeleitete Pakete.
+
+## NAT und Portweiterleitung
+
+Mit NAT erscheinen alle Computer einer Basis draußen unter der Adresse des
+Routers. Mehrere Basen können denselben Adressbereich nutzen, z. B. jede
+`10.0.0.0/24`. Einschalten im `netzassistent` (Rolle Router): Frage
+„NAT einschalten?“, dann das Modem nach draußen wählen. Oder von Hand in
+`/etc/netz.cfg` des Routers:
+
+```lua
+nat = { aussen = "top" },
+```
+
+Server in der Basis werden mit einer **Portweiterleitung** in
+`/etc/firewall.cfg` erreichbar. Eine eigene `erlauben`-Zeile braucht es
+dafür nicht:
+
+```
+weiterleiten tcp 80 nach 10.0.0.10             # Web
+weiterleiten tcp 443 nach 10.0.0.10            # Web verschlüsselt
+weiterleiten tcp 25 nach 10.0.0.20             # Mail
+weiterleiten tcp 8080 nach 10.0.0.11 port 80   # zweiter Webserver
+```
+
+- Server tragen sich beim DNS draußen automatisch mit der Router-Adresse ein.
+- Auch aus der eigenen Basis ist der Server unter seinem Namen erreichbar
+  (der Router leitet die Anfrage zurück nach innen).
+- Traceroute und Ping gehen durch NAT. `router` zeigt die Zahl der
+  Verbindungen und Weiterleitungen.
+- BGP meldet nur noch die äußere Adresse des Routers, das innere Netz bleibt
+  verborgen.
+
+Genaue Regeln: [PROTOCOL.md](https://github.com/Celestial0579/craftos-apps/blob/main/PROTOCOL.md), Abschnitt 10.
 `NETZ` = `10.1.0.0/24`, eine einzelne IP oder `*`.
 
 ## Ports

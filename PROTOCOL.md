@@ -566,3 +566,82 @@ Emulator (CraftOS-PC 2.8.3), Test `gitspiegel` und eine Messung mit allen Paketd
   unterschieben. Deshalb nur von Hand und mit Warnzeile, beim Start nie.
 - Ob GitHub `304`-Antworten ohne Anmeldung mitzählt, ist offen (laut Doku frei nur mit Token). Mit
   Takt 300 s sind es höchstens 12 von 60 Abfragen je Stunde.
+
+## 10. NAT (`nat.lua`)
+
+Option je Router, Standard **aus**. Eingeschaltet in `/etc/netz.cfg` des Routers:
+
+```lua
+nat = { aussen = "top" }    -- Modem-Name oder IP der äußeren Schnittstelle
+nat = { aussen = "top", ablauf = { tcp = 300, tcp_ende = 20, udp = 120, icmp = 30, offen = 30 } }
+```
+
+Fehlt die Schnittstelle, startet der Router nicht (Fehlermeldung statt ungeschütztem Betrieb).
+`nat.lua` gehört zum Paket `router`; `ipstack.lua` lädt es nur, wenn `nat` gesetzt ist.
+
+### 10.1 Masquerading
+- Ein Paket aus einem inneren Netz, das der Router über die äußere Schnittstelle weiterleitet,
+  bekommt die äußere Router-Adresse als Absender. TCP/UDP: neuer Quellport aus `20000–39999`
+  (übersprungen werden Ports eigener Programme und Ports mit Portweiterleitung). Ping: die Echo-ID
+  bleibt, außer sie ist schon vergeben.
+- Jede Verbindung ist ein Eintrag mit zwei Schlüsseln (`proto|quelle:port>ziel:port`): `hin`
+  (Paket vor der Übersetzung) und `rueck` (Antwort auf das übersetzte Paket). Antworten werden
+  zurückübersetzt.
+- Ablauf nach Inaktivität: TCP 300 s, TCP nach FIN/RST 20 s, UDP 120 s, ICMP 30 s. Einträge
+  ohne jede Antwort laufen schon nach 30 s ab (`ablauf.offen`), damit unbeantwortete Versuche
+  die Tabelle nicht füllen. Höchstens 1000 Einträge; ist die Tabelle voll, verwirft der Router
+  neue Verbindungen.
+- Von draußen direkt an eine innere Adresse (z. B. über eine statische Route): verworfen. Nur
+  übersetzte Pakete (Antworten, Portweiterleitungen) kommen hinein. Durchgang draußen → draußen
+  bleibt möglich.
+
+### 10.2 Portweiterleitung (`/etc/firewall.cfg`)
+```
+weiterleiten tcp 80 nach 10.1.0.10              # außen 80 -> innen 80
+weiterleiten tcp 8080 nach 10.1.0.10 port 80    # außen 8080 -> innen 80
+weiterleiten udp 53 nach 10.1.0.53
+```
+- Gilt nur für Pakete an die äußere Router-Adresse. Je Protokoll und Port nur eine Regel; doppelte
+  oder kaputte Zeilen zeigt `router` als „Firewall: Fehler in Zeile …“.
+- **Hairpin:** Fragt ein Computer aus dem inneren Netz die äußere Adresse an (der DNS draußen
+  liefert sie), schreibt der Router auch den Absender auf seine innere Adresse um. Sonst würde der
+  Server direkt antworten und der Client die Antwort verwerfen.
+- Ohne `nat` in `netz.cfg` sind Weiterleitungen wirkungslos (Hinweis in `router`).
+
+### 10.3 Zusammenspiel mit der Firewall
+Reihenfolge je Paket: NAT-Eingang (Zurückübersetzen, Portweiterleitung) → Firewall → Weiterleiten
+→ NAT-Ausgang (Masquerading). Die Firewall sieht deshalb immer die **inneren** Adressen:
+- Masquerading: die Kette `weiter` prüft das erste Paket mit dem inneren Absender (`erlauben weiter
+  von 10.1.0.0/24` aus dem Grundschutz passt). Folgepakete und Antworten gehören zur erlaubten
+  Verbindung und kommen ohne neue Prüfung durch.
+- Portweiterleitung: geprüft wird das Ziel nach der Übersetzung. Eine Weiterleitung gibt ihren
+  Port frei, solange keine Regel davor ausdrücklich `sperren` sagt (z. B. `sperren weiter tcp von
+  100.64.5.0/24 nach 10.1.0.10`). Diese Prüfung gilt für jedes Paket in Hinrichtung.
+
+### 10.4 BGP
+Mit NAT meldet `bgp.lua` die inneren Netze nicht. Stattdessen meldet er die äußere Adresse als
+`/32`, damit Antworten auf übersetzte Pakete den Router finden. `netze = {...}` aus der
+BGP-Konfiguration kommt zusätzlich dazu. Wege, die er von Nachbarn im inneren Netz lernt, gibt er
+nicht nach draußen weiter.
+
+### 10.5 DNS
+Ein Server hinter NAT trägt sich wie bisher per `ip.dnsEintragen` ein. Der DNS-Server nimmt als
+Adresse den Absender des Pakets. Liegt der DNS draußen, ist das die äußere Router-Adresse, ohne
+weitere Einstellung (Webserver, Mailserver, AD, SMB, Git-Spiegel). Ein DNS im inneren Netz trägt
+die innere Adresse ein. Das ist für die eigenen Clients richtig, draußen aber nicht sichtbar.
+Mehrere Server hinter demselben Router teilen sich als Eigentümer die Router-Adresse. Damit sie
+draußen erreichbar sind, braucht jeder Dienst eine Portweiterleitung.
+
+### 10.6 ICMP-Fehler
+`zeit` und `unerreichbar` tragen jetzt den Kopf des auslösenden Pakets (`orig = { proto, quelle,
+ziel, qport, zport }`, bei Ping die Echo-ID in `qport`/`zport`). Der NAT-Router übersetzt damit
+Empfänger und `orig` zurück, also auch Traceroute durch NAT. Fehler älterer Router ohne `orig`
+werden über die Echo-ID zugeordnet. Fehler von innen nach draußen bekommen die äußere Adresse
+als Absender, `orig` entfällt dann.
+
+### 10.7 Grenzen
+- Mehrere Server hinter einem Router teilen sich einen Port nach draußen (ein Webserver auf 80,
+  ein zweiter z. B. auf 8080).
+- Protokolle, die Adressen im Inhalt tragen, werden nicht umgeschrieben. Die Mail-Zustellung
+  zwischen Servern und das AD nutzen Namen, nicht Adressen.
+- Die Tabelle lebt im Speicher. Nach einem Neustart des Routers brechen laufende Verbindungen ab.

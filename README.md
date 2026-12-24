@@ -162,6 +162,13 @@ erlauben weiter von 10.1.0.0/24
 erlauben weiter tcp nach 10.1.0.10 port 80
 ```
 
+- **NAT** (Option je Router, Standard aus, `nat.lua`): Die Computer einer
+  Basis erscheinen draußen unter der Adresse des Routers (Masquerading).
+  Mehrere Basen können so denselben Adressbereich nutzen. Server werden per
+  Portweiterleitung erreichbar (`weiterleiten tcp 80 nach 10.0.0.10` in
+  `/etc/firewall.cfg`). BGP meldet dann nur die äußere Adresse. Details:
+  [PROTOCOL.md](PROTOCOL.md) Abschnitt 10.
+
 Gemeinsam haben die Turtle-Programme:
 
 - GPS (Ender-Modem) für Position und Blickrichtung, optional
@@ -349,7 +356,7 @@ Verhalten im Spiel muss einmal dort geprüft werden.
 
 ```
 python tests/run.py --craftos "C:\Pfad\zu\CraftOS-PC_console.exe"
-python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb, tlsdienste, gitspiegel, mobile, radio)
+python tests/run.py enterprise          # einzelnes Szenario (syntax, backbone, tls, dienste, enterprise, desktop, sitzung, smb, tlsdienste, gitspiegel, mobile, nateinheit, nat, radio)
 python tests/run.py gitspiegel          # einzelnes Szenario
 ```
 

@@ -5,6 +5,8 @@
 --
 -- Mit Abschnitt "bgp" in /etc/netz.cfg lernt der Router die Wege zu den
 -- anderen Basen selbst (bgp.lua). Mit /etc/firewall.cfg filtert er Pakete.
+-- Mit Abschnitt "nat" in /etc/netz.cfg uebersetzt er Adressen (nat.lua):
+-- die inneren Netze erscheinen draussen unter seiner aeusseren Adresse.
 
 local ip = require("ipstack")
 
@@ -40,6 +42,13 @@ ip.starte(function()
       .. "  Gesperrt: " .. s.gesperrt .. (ip.firewall and "" or "  (keine Firewall)")); y = y + 1
     if ip.firewall and #ip.firewall.fehler > 0 then
       zeile(y, "Firewall: Fehler in Zeile " .. table.concat(ip.firewall.fehler, ", ")); y = y + 1
+    end
+    local weiter = ip.firewall and ip.firewall.weiterleitungen or {}
+    if ip.nat then
+      zeile(y, "NAT aussen " .. ip.nat.aussen.name .. " " .. ip.ipText(ip.nat.aussen.ip) .. ": "
+        .. ip.nat.anzahl .. " Verbindungen, " .. #weiter .. " Weiterleitungen"); y = y + 1
+    elseif #weiter > 0 then
+      zeile(y, "Portweiterleitung ohne NAT wirkungslos (netz.cfg: nat)"); y = y + 1
     end
     if bgp then
       zeile(y, "BGP AS " .. tostring(ip.cfg.bgp.as) .. " - Nachbarn:"); y = y + 1
