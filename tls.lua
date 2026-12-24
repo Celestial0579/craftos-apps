@@ -16,9 +16,21 @@
 -- sie und lehnt gesperrte Zertifikate ab. So verteilt sich eine neue Liste
 -- von selbst, sobald sie auf einem Server liegt, den viele besuchen.
 --
+-- Vertrauen ohne CA (TOFU, "trust on first use", wie SSH known_hosts):
+-- Hat ein Computer keine /etc/tls_ca.pub, merkt er sich beim ersten Kontakt
+-- den Server-Schluessel unter dem Namen (oder der IP) in /etc/tls_tofu und
+-- verlangt ihn danach immer wieder. Ein anderer Schluessel wird abgelehnt
+-- (Hinweis auf einen Mithoerer oder einen neu eingerichteten Server; dann
+-- mit "tls_ca vergessen <name>" loesen). Gemerkt wird erst, nachdem der
+-- Server mit seiner Unterschrift bewiesen hat, dass er den Schluessel hat.
+-- Server ohne CA erzeugen ihren Schluessel mit "tls_ca selbst".
+-- Gibt es eine CA, gilt nur sie (TOFU ist dann aus).
+--
 -- API wie ein TCP-Socket aus ipstack:
---   local s, err, art = tls.verbinde(ip, ziel, port, sekunden, host)
+--   local s, err, art = tls.verbinde(ip, ziel, port, sekunden, host, opt)
 --         (art = "tcp": Server nicht erreichbar, "tls": Pruefung fehlgeschlagen)
+--         opt.tofu = true: ohne CA per TOFU (sonst ohne CA Fehler "ca")
+--         bei Erfolg: s, zert, tofu ("neu" | "bekannt" | nil = CA)
 --   local s, info = tls.verbindeAuto(ip, ziel, port, tlsPort, sekunden, opt)
 --         bevorzugt TLS, Klartext nur wenn der Server kein TLS anbietet
 --   local l = tls.lausche(ip, port)   ->  l:annehmenRoh() + tls.annehmen(tcp, l.schluessel)
@@ -31,6 +43,7 @@
 --   /etc/tls_sperrliste  gesperrte Server-Schluessel (von der CA unterschrieben)
 --   /etc/tls_bekannt     Namen, die schon einmal TLS gesprochen haben (nie mehr
 --                        ohne TLS verbinden, wie HSTS im echten Netz)
+--   /etc/tls_tofu        ohne CA: Name -> gemerkter Server-Schluessel (TOFU)
 -- Verwaltung: tls_ca
 
 if not package.path:find("/Apps/?.lua", 1, true) then
@@ -48,6 +61,7 @@ T.CA_PUB = "/etc/tls_ca.pub"
 T.SERVER_KEY = "/etc/tls_server.key"
 T.SPERRLISTE = "/etc/tls_sperrliste"
 T.BEKANNT = "/etc/tls_bekannt"
+T.TOFU = "/etc/tls_tofu"
 T.VERSION = "cctls1"
 T.MAX_SPERREN = 500
 
@@ -122,6 +136,35 @@ function T.zertPruefen(z, caPub, host)
   if sperre then
     return false, "Zertifikat gesperrt" .. ((sperre.grund or "") ~= "" and (" (" .. sperre.grund .. ")") or "")
   end
+  if host then
+    host = tostring(host):lower()
+    for _, n in ipairs(z.namen) do
+      if tostring(n):lower() == host then return true end
+    end
+    return false, "Zertifikat gilt nicht fuer " .. host
+  end
+  return true
+end
+
+-- Selbst unterschriebenes Zertifikat (fuer TOFU, ohne CA): der Server
+-- unterschreibt Namen und Ablauf mit seinem eigenen Schluessel.
+function T.selbstAusstellen(namen, tage)
+  local sk = T.zufall(32)
+  local pk = ed25519.publicKey(sk)
+  local z = { namen = namen, pub = hex(pk), bis = os.epoch("utc") + (tage or 3650) * 86400000, selbst = true }
+  z.sig = hex(ed25519.sign(sk, pk, zertText(z)))
+  return sk, z
+end
+
+-- Pruefung ohne CA: Form, Ablauf, Name. Ein selbst unterschriebenes
+-- Zertifikat muss zu seinem eigenen Schluessel passen. Ob der Schluessel der
+-- richtige ist, entscheidet danach die Merkliste (T.tofuPruefen).
+function T.zertPruefenTofu(z, host)
+  if type(z) ~= "table" or type(z.namen) ~= "table" then return false, "kein Zertifikat" end
+  local pub, sig = unhex(z.pub), unhex(z.sig)
+  if not pub or #pub ~= 32 or not sig or #sig ~= 64 then return false, "Zertifikat beschaedigt" end
+  if z.selbst and not ed25519.verify(pub, zertText(z), sig) then return false, "Zertifikat beschaedigt" end
+  if not tonumber(z.bis) or os.epoch("utc") > tonumber(z.bis) then return false, "Zertifikat abgelaufen" end
   if host then
     host = tostring(host):lower()
     for _, n in ipairs(z.namen) do
@@ -297,6 +340,67 @@ function T.vergiss(name)
   return true
 end
 
+-- ================= TOFU: gemerkte Server-Schluessel =================
+-- /etc/tls_tofu: je Zeile "<name> <schluessel-hex>". Name = DNS-Name oder IP.
+local function gueltigerName(name)
+  return type(name) == "string" and #name <= 253 and name:match("^[%w%.%-_]+$") ~= nil
+end
+
+local function ladeTofu()
+  local t = {}
+  for z in ((lies(T.TOFU) or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local n, k = z:match("^(%S+)%s+(%x+)%s*$")
+    if n and gueltigerName(n) and #k == 64 then t[n:lower()] = k:lower() end
+  end
+  return t
+end
+
+local function speichereTofu(t)
+  local namen = {}
+  for n in pairs(t) do namen[#namen + 1] = n end
+  table.sort(namen)
+  local zeilen = {}
+  for _, n in ipairs(namen) do zeilen[#zeilen + 1] = n .. " " .. t[n] end
+  schreibe(T.TOFU, #zeilen > 0 and (table.concat(zeilen, "\n") .. "\n") or "")
+end
+
+-- Kurzer Fingerabdruck zum Vergleichen am Bildschirm (BLAKE3 des Schluessels)
+function T.fingerabdruck(pubHex)
+  local pub = unhex(pubHex)
+  if not pub then return "?" end
+  local h = hex(blake3.digest(pub)):sub(1, 20)
+  return (h:gsub("(%x%x%x%x)", "%1 "):gsub("%s$", ""))
+end
+
+function T.tofuListe() return ladeTofu() end
+
+function T.tofuVergessen(name)
+  if type(name) ~= "string" then return false end
+  local t = ladeTofu()
+  if not t[name:lower()] then return false end
+  t[name:lower()] = nil
+  speichereTofu(t)
+  return true
+end
+
+-- Vergleicht den Schluessel mit der Merkliste. Unbekannter Name: merken.
+-- Rueckgabe: "neu" | "bekannt" oder nil, fehler
+function T.tofuPruefen(name, pubHex)
+  if not gueltigerName(name) then return nil, "ungueltiger Name fuer TOFU: " .. tostring(name) end
+  pubHex = tostring(pubHex):lower()
+  local t = ladeTofu()
+  local alt = t[name:lower()]
+  if alt == pubHex then return "bekannt" end
+  if alt then
+    return nil, "Schluessel von " .. name .. " hat sich geaendert (gemerkt " .. T.fingerabdruck(alt)
+      .. ", jetzt " .. T.fingerabdruck(pubHex) .. "). Moeglicher Mithoerer! Ist der Server "
+      .. "wirklich neu eingerichtet: tls_ca vergessen " .. name
+  end
+  t[name:lower()] = pubHex
+  speichereTofu(t)
+  return "neu"
+end
+
 -- ================= Datensaetze =================
 local function nonce(zaehler)
   local t, n = {}, zaehler
@@ -402,10 +506,13 @@ end
 -- ein Name ist. Bei reiner IP wird nur die CA-Unterschrift geprueft.
 -- Fehler: nil, text, art ("ca" = keine CA-Datei, "tcp" = Server nicht
 -- erreichbar oder Port zu, "tls" = Handshake oder Pruefung fehlgeschlagen).
-function T.verbinde(ip, ziel, port, sekunden, host)
+function T.verbinde(ip, ziel, port, sekunden, host, opt)
+  opt = opt or {}
   local caPub, err = T.caPub()
-  if not caPub then return nil, err, "ca" end
+  if not caPub and not opt.tofu then return nil, err, "ca" end
   if host == nil and type(ziel) == "string" and not ip.ipZahl(ziel) then host = ziel end
+  -- Merkname fuer TOFU: der Name, sonst die IP
+  local merkName = host or (type(ziel) == "number" and ip.ipText(ziel)) or tostring(ziel)
   local tcp, terr = ip.tcpVerbinde(ziel, port, sekunden)
   if not tcp then return nil, terr, "tcp" end
   local function abbruch(text) tcp:schliessen(); return nil, "TLS: " .. text, "tls" end
@@ -417,16 +524,28 @@ function T.verbinde(ip, ziel, port, sekunden, host)
   if type(a) ~= "table" or a.v ~= T.VERSION then return abbruch("Server spricht kein " .. T.VERSION) end
   local sPub, sig = unhex(a.pub), unhex(a.sig)
   if not sPub or #sPub ~= 32 or not sig or #sig ~= 64 then return abbruch("Antwort beschaedigt") end
-  -- mitgeschickte Sperrliste zuerst uebernehmen (prueft selbst die CA-Unterschrift)
-  if type(a.crl) == "table" then T.sperrlisteUebernehmen(a.crl) end
-  local ok, zerr = T.zertPruefen(a.zert, caPub, host)
+  local ok, zerr
+  if caPub then
+    -- mitgeschickte Sperrliste zuerst uebernehmen (prueft selbst die CA-Unterschrift)
+    if type(a.crl) == "table" then T.sperrlisteUebernehmen(a.crl) end
+    ok, zerr = T.zertPruefen(a.zert, caPub, host)
+  else
+    ok, zerr = T.zertPruefenTofu(a.zert, host)
+  end
   if not ok then return abbruch(zerr) end
   local tr = transkript(pk, cRand, sPub, a.zert)
   if not ed25519.verify(unhex(a.zert.pub), tr, sig) then
     return abbruch("Server besitzt den Schluessel des Zertifikats nicht")
   end
+  -- TOFU erst jetzt: der Server hat bewiesen, dass er den Schluessel besitzt
+  local tofu
+  if not caPub then
+    local terr
+    tofu, terr = T.tofuPruefen(merkName, a.zert.pub)
+    if not tofu then return abbruch(terr) end
+  end
   local c2s, s2c = ableiten(x25519.exchange(sk, sPub), tr)
-  return kanal(tcp, c2s, s2c), a.zert
+  return kanal(tcp, c2s, s2c), a.zert, tofu
 end
 
 -- Verbindet bevorzugt verschluesselt (fuer Web und Mail, wo es auch Server
@@ -437,12 +556,16 @@ end
 --             "tls":  nur TLS        "klar": nur Klartext
 -- opt.host:   Name fuer die Zertifikatspruefung (Standard: ziel)
 -- opt.merken: false = Erfolg nicht in /etc/tls_bekannt eintragen
--- Rueckgabe: sock, info { tls = bool, zert = z, port = n, rueckfall = grund }
+-- Ohne CA verbindet "auto" per TOFU (siehe oben), "tls" ebenso.
+-- Rueckgabe: sock, info { tls = bool, zert = z, port = n, rueckfall = grund,
+--                         tofu = "neu"|"bekannt"|nil, fingerabdruck = text }
 --            oder nil, fehler, art
 function T.verbindeAuto(ip, ziel, port, tlsPort, sekunden, opt)
   opt = opt or {}
   local modus = opt.modus or "auto"
-  -- Pocket-Computer und Funknetz: nie Klartext (ent_proto.tlsPflicht)
+  -- Pocket-Computer und Funknetz (ent_proto.tlsPflicht): nie Klartext. Ohne
+  -- CA auch dort TOFU - Risiko: im Funknetz kann jeder in Reichweite den
+  -- ersten Kontakt abfangen und sich als Server ausgeben (PROTOCOL.md 8.7)
   do
     local okp, ep = pcall(require, "ent_proto")
     if okp and type(ep) == "table" and ep.tlsPflicht and ep.tlsPflicht(ip) then modus = "tls" end
@@ -456,11 +579,11 @@ function T.verbindeAuto(ip, ziel, port, tlsPort, sekunden, opt)
     return s, info
   end
   if modus == "klar" then return klar({}) end
-  if modus ~= "tls" and not T.caPub() then return klar({}) end
-  local s, z, art = T.verbinde(ip, ziel, tlsPort, sekunden, opt.host)
+  local s, z, art = T.verbinde(ip, ziel, tlsPort, sekunden, opt.host, { tofu = true })
   if s then
     if opt.merken ~= false and name then T.merke(name) end
-    return s, { tls = true, zert = z, port = tlsPort }
+    return s, { tls = true, zert = z, port = tlsPort, tofu = art,
+                fingerabdruck = art and T.fingerabdruck(z.pub) or nil }
   end
   if modus == "tls" or art ~= "tcp" then return nil, z, art end
   if name and T.bekannt(name) then

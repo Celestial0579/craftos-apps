@@ -14,6 +14,7 @@
 --   local cttp = require("cttp")
 --   local a, fehler = cttp.hole(ip, "web.mc/seite", { methode = "POST", felder = { name = "x" } })
 --   a.status, a.typ, a.inhalt, a.tls, a.adresse ("cttps://web.mc/seite")
+--   a.tofu = "neu": ohne CA, Server-Schluessel eben gemerkt (a.fingerabdruck)
 -- Adressen:  cttps://name/pfad  nur verschluesselt
 --            cttp://name/pfad   Klartext (ausser der Name ist als TLS-Server bekannt)
 --            name/pfad          verschluesselt, wenn moeglich (siehe tls.verbindeAuto)
@@ -117,21 +118,21 @@ end
 -- Verbindung nach den TLS-Regeln aufbauen (oder eine gehaltene nehmen)
 local function verbindung(ip, z, sekunden)
   local tls = C.tls()
-  local caDa = tls and tls.caPub() ~= nil
+  -- TLS geht mit CA oder ohne CA per TOFU (tls.lua): also immer, wenn tls.lua da ist
+  local tlsDa = tls ~= nil
   local bekannt = tls and tls.bekannt(z.host)
   local modus
   if z.schema == "cttps" then
     modus = "tls"
   elseif z.schema == "cttp" or z.port then
-    modus = (caDa and bekannt) and "tls" or "klar"      -- bekannte TLS-Server nie im Klartext
+    modus = (tlsDa and bekannt) and "tls" or "klar"     -- bekannte TLS-Server nie im Klartext
   else
-    modus = caDa and "auto" or "klar"
+    modus = tlsDa and "auto" or "klar"
     if modus == "auto" and not bekannt and ohneTls[z.host] and os.clock() - ohneTls[z.host] < 300 then
       modus = "klar"
     end
   end
   if modus == "tls" and not tls then return nil, "TLS nicht installiert (update installiere browser)" end
-  if modus == "tls" and not caDa then return nil, "Fuer cttps fehlt die CA-Datei /etc/tls_ca.pub" end
   local tlsPort = (modus == "tls" and z.port) or C.TLS_PORT
   local klarPort = z.port or C.PORT
 
@@ -215,7 +216,9 @@ function C.hole(ip, adresse, opt)
       else
         s:schliessen()
       end
-      a.tls, a.zert = info.tls, info.zert
+      a.tls, a.zert, a.tofu, a.fingerabdruck = info.tls, info.zert, info.tofu, info.fingerabdruck
+      -- eine gehaltene Verbindung meldet den neuen Schluessel nur einmal
+      if info.tofu == "neu" then info.tofu = "bekannt" end
       a.ziel = { schema = info.tls and "cttps" or "cttp", host = z.host,
                  port = (info.port ~= (info.tls and C.TLS_PORT or C.PORT)) and info.port or nil, pfad = z.pfad }
       a.adresse = C.adresse(a.ziel)

@@ -135,6 +135,13 @@ SZENARIEN = {
         (6, "szenarien/nat/innen_router.lua"),
         (7, "szenarien/nat/client.lua"),
     ],
+    # TLS ohne CA: Vertrauen beim ersten Kontakt (TOFU), Faelscher im Netz
+    "tofu": [
+        (0, "szenarien/server/dns.lua"),
+        (1, "szenarien/tofu/server.lua"),
+        (2, "szenarien/tofu/falsch.lua"),
+        (3, "szenarien/tofu/client.lua"),
+    ],
     "radio": [
         (0, "szenarien/radio/sender.lua"),
         (1, "szenarien/radio/empfaenger.lua"),

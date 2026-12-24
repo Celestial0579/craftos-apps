@@ -1,8 +1,9 @@
 -- Test-Client 10.0.0.100 fuer den Git-Spiegel, ohne HTTP (wie im Spiel).
 --   git.mc  10.0.0.80  Git-Spiegel mit nachgebautem GitHub, zugleich CA
 -- Prueft: Abgleich nur bei neuem Commit (ETag/304), Ablage gepackt nach SHA,
--- update.lua ueber den Spiegel (nur mit TLS, Klartext nur auf Wunsch, ohne CA
--- und nie beim Start), Pruefung von Commit und Pfaden, Aenderungen zwischen
+-- update.lua ueber den Spiegel (nur mit TLS, ohne CA per TOFU: Schluessel nur
+-- von Hand gemerkt, beim Start nur mit gemerktem; Klartext nur auf Wunsch,
+-- ohne CA und nie beim Start), Pruefung von Commit und Pfaden, Aenderungen zwischen
 -- Staenden, Festhalten einer alten Version, kein Rueckschritt ohne Festhalten,
 -- Rueckfall auf GitHub, Browserseiten, Aufraeumen alter Versionen und das
 -- GitHub-Limit.
@@ -23,6 +24,7 @@ local ip = require("ipstack")
 ip.dienst()                    -- gemeinsamer Stack: update.lua laeuft mit
 local sp = H.spion("right")
 local cttp = require("cttp")
+local tls = require("tls")
 
 local function lies(pfad)
   if not fs.exists(pfad) then return nil end
@@ -46,6 +48,8 @@ local function gesehen(marke)
   sleep(0.5)
   return sp:gesehen(marke)
 end
+-- Fingerabdruecke koennen im Fenster umbrechen: ohne Leerraum vergleichen
+local function ohneLeer(text) return (tostring(text):gsub("%s", "")) end
 local function kurz(text) return (tostring(text):gsub("\n", " | "):sub(1, 300)) end
 
 local function enthaelt(text, ...)
@@ -162,9 +166,10 @@ local function test()
   -- ================= update.lua: nur mit TLS =================
   T.datei("/Apps/.update_pakete", {})
   T.datei("/etc/update.cfg", { repo = "test/apps" })
-  local aus = update("installiere", "hallo")
-  T.check("update ohne CA: Spiegel nur mit TLS, ohne HTTP kein Rueckfall",
-    enthaelt(aus, "nur mit TLS", "HTTP ist abgeschaltet") and not fs.exists("/Apps/hallo.lua"), kurz(aus))
+  local aus = update("leise")
+  T.check("update ohne CA beim Start: Spiegel nur mit gemerktem Schluessel, nichts gemerkt",
+    enthaelt(aus, "beim Start nur mit gemerktem Schluessel") and not fs.exists("/Apps/hallo.lua")
+    and tls.tofuListe()["git.mc"] == nil, kurz(aus))
 
   sp:suche("Hallo-Programm")
   update("quelle", "klartext", "an")
@@ -388,6 +393,38 @@ local function test()
   H.warte(function() return not fs.exists("/disk/signal_objekt_heil") end, 10)
   aus = update()
   T.check("update: mit heilem Objekt Stand F", lies("/Apps/hallo.lua") == gh.f["hallo.lua"], kurz(aus))
+
+  -- ================= Ohne CA: Spiegel per TOFU =================
+  local altHttp = _G.http
+  _G.http = nil
+  fs.delete("/etc/tls_ca.pub")
+  -- wie ein neuer Computer: git.mc noch nie mit TLS gesehen (sonst wuerde
+  -- cttp:// ohnehin auf TLS gehoben)
+  tls.vergiss("git.mc")
+  sp.gefunden["Hallo-Programm"] = nil
+  aus = update("liste", "text")
+  local gemerkt = tls.tofuListe()["git.mc"]
+  T.check("Ohne CA von Hand: Spiegel per TOFU, Schluessel gemerkt, Fingerabdruck angezeigt",
+    gemerkt ~= nil and enthaelt(aus, "hallo - Hallo-Programm", "Neuer Schluessel fuer git.mc gemerkt")
+      and enthaelt(ohneLeer(aus), ohneLeer(tls.fingerabdruck(gemerkt))), kurz(aus))
+  T.check("TOFU: verschluesselt, keine Klartext-Warnung, Mitleser sieht nichts",
+    not enthaelt(aus, "ohne TLS") and not gesehen("Hallo-Programm"), kurz(aus))
+  aus = update("quelle")
+  T.check("update quelle: ohne CA per TOFU, mit Fingerabdruck",
+    enthaelt(aus, "verschluesselt ohne CA (TOFU)") and gemerkt ~= nil
+      and enthaelt(ohneLeer(aus), ohneLeer(tls.fingerabdruck(gemerkt))), kurz(aus))
+  sp.ports = {}
+  aus = update("leise")
+  sleep(0.5)
+  T.check("Beim Start mit gemerktem Schluessel: ueber den Spiegel (TLS)",
+    not enthaelt(aus, "gemerktem Schluessel") and sp:tcp("10.0.0.100", "10.0.0.80", 443), kurz(aus))
+  T.datei(tls.TOFU, "git.mc " .. string.rep("ab", 32) .. "\n")
+  aus = update("liste", "text")
+  T.check("TOFU: anderer Schluessel fuer git.mc abgelehnt, keine Pakete",
+    enthaelt(aus, "hat sich geaendert") and not enthaelt(aus, "hallo - Hallo-Programm"), kurz(aus))
+  T.datei(tls.TOFU, "git.mc " .. tostring(gemerkt) .. "\n")
+  fs.copy("/disk/tls_ca.pub", "/etc/tls_ca.pub")
+  _G.http = altHttp
 
   -- ================= GitHub-Limit =================
   local vorher = zaehler().api

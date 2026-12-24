@@ -116,7 +116,11 @@ Sitzungs-Token und Dateiinhalte offen in der Luft. Deshalb ist **TLS für
 Pocket-Computer Pflicht**:
 
 - Ohne `/etc/tls_ca.pub` verbindet sich der Pocket-Computer mit keinem
-  Dienst – auch nicht im Klartext. Die Startseite zeigt rot „TLS fehlt:
+  Dienst (AD, Dateien, KI) – auch nicht im Klartext. Browser und Mail
+  gehen ohne CA verschlüsselt per TOFU (Schlüssel beim ersten Kontakt
+  merken, [HowTo-Enterprise](HowTo-Enterprise)), nie im Klartext. Risiko:
+  Im Funk kann jeder in Reichweite den ersten Kontakt abfangen – den
+  Fingerabdruck vergleichen. Die Startseite zeigt rot „TLS fehlt:
   tls_ca.pub“, Anmelden, Dateien und KI sagen, was fehlt und wie du den
   Schlüssel bekommst ([oben](#pocket-computer-einrichten)).
 - Die Server brauchen ein Zertifikat deiner CA ([TLS

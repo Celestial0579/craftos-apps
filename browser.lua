@@ -2,9 +2,11 @@
 --
 --   browser [adresse]       z. B.  browser shop.mc/gaestebuch
 --
--- Verschluesselung (CTTPS, Port 443): Mit /etc/tls_ca.pub laedt der Browser
--- Seiten verschluesselt, wenn der Server es kann, und prueft dessen
--- Zertifikat. Die Adresszeile zeigt dann cttps://, sonst cttp://.
+-- Verschluesselung (CTTPS, Port 443): Der Browser laedt Seiten verschluesselt,
+-- wenn der Server es kann. Mit /etc/tls_ca.pub prueft er das Zertifikat gegen
+-- die CA, ohne CA merkt er sich den Server-Schluessel beim ersten Besuch
+-- (TOFU, siehe tls.lua) und zeigt dann oben auf der Seite den Fingerabdruck.
+-- Die Adresszeile zeigt cttps://, sonst cttp://.
 --   cttps://name/pfad   nur verschluesselt
 --   cttp://name/pfad    Klartext (ausser der Name hatte schon einmal TLS)
 --
@@ -63,6 +65,8 @@ local function startseite()
   local tls = cttp.tls()
   if tls and tls.caPub() then
     table.insert(s, 4, "{grau}Verschluesselung: an (cttps), Seiten ohne TLS zeigen cttp://{}")
+  elseif tls then
+    table.insert(s, 4, "{grau}Verschluesselung: an ohne CA - Server-Schluessel werden beim ersten Besuch gemerkt (tls_ca tofu){}")
   end
   local lz = ladeLesezeichen()
   if #lz == 0 then s[#s + 1] = "{grau}Noch keine - Strg, dann M merkt die aktuelle Seite.{}" end
@@ -257,6 +261,22 @@ local function browser()
     if a then
       t, inhalt = a.typ, a.inhalt
       adresse, basis = a.adresse, a.ziel
+      if a.tofu == "neu" then
+        -- erster Besuch ohne CA: Schluessel gemerkt, Fingerabdruck zum Vergleichen
+        local hinweis = "Neuer Server-Schluessel gemerkt (TOFU), Fingerabdruck "
+          .. tostring(a.fingerabdruck) .. ". Am Server mit tls_ca selbst/tofu vergleichen."
+        if t == "ccml" then
+          local kopf, rest = "", tostring(inhalt)
+          while rest:sub(1, 1) == "@" do        -- Kopfzeilen (@titel ...) bleiben oben
+            local z, r = rest:match("^([^\n]*\n)(.*)$")
+            if not z then break end
+            kopf, rest = kopf .. z, r
+          end
+          inhalt = kopf .. "{gelb}" .. hinweis .. "{}\n\n" .. rest
+        else
+          inhalt = hinweis .. "\n\n" .. tostring(inhalt)
+        end
+      end
     else
       fehler = tostring(fehler):gsub("[%[%]{}]", "")
       t, inhalt = "ccml", "@titel Fehler\n# Seite nicht erreichbar\n{rot}" .. fehler .. "{}\n\n"

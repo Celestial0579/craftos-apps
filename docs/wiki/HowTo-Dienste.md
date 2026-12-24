@@ -92,6 +92,14 @@ Auf den anderen Computern ist nichts zu tun: Mit Netz und
 „Update … von git.mc (TLS)“. Antwortet der Spiegel nicht, geht es wie
 bisher zu GitHub.
 
+Ohne CA geht es auch verschlüsselt (TOFU): Beim ersten `update` von Hand
+merkt sich der Computer den Schlüssel von `git.mc` und zeigt den
+Fingerabdruck – mit dem vergleichen, den `tls_ca selbst` am Spiegel
+gezeigt hat. Danach nimmt `update` nur noch diesen Schlüssel. Der
+Abgleich beim Start merkt sich nie einen neuen. Risiko: Wer beim ersten
+Kontakt einen falschen `git.mc` betreibt, würde gemerkt und könnte
+Programme ausliefern – deshalb den Fingerabdruck vergleichen.
+
 | Befehl | Wirkung |
 |---|---|
 | `update quelle` | zeigt, woher geladen wird |
